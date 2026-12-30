@@ -52,6 +52,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _selectVirtual51Command;
     private readonly RelayCommand _selectVirtual71Command;
     private readonly RelayCommand _selectVirtual714Command;
+    private readonly RelayCommand _toggleNetworkStreamCommand;
 
     private bool _dspEnabled = true;
     private AudioProfile _selectedProfile = AudioProfile.Flat;
@@ -64,6 +65,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _spatialEnabled;
     private SpatialMode _selectedSpatialMode = SpatialMode.Virtual714;
     private double _roomSize = 0.35;
+    private string _networkHost = "127.0.0.1";
+    private string _networkPort = "48100";
+    private bool _networkStreaming;
+    private string _networkStatusText = "Idle";
 
     public MainViewModel()
     {
@@ -84,9 +89,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _selectVirtual51Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual51));
         _selectVirtual71Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual71));
         _selectVirtual714Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual714));
+        _toggleNetworkStreamCommand = new RelayCommand(ToggleNetworkStream);
         _followDefault = _settings.FollowDefault;
         _muteSource = _settings.MuteSource;
         _engine.MuteSource = _muteSource;
+
+        var net = _settings.Network ?? new NetworkStreamSettings();
+        _networkHost = string.IsNullOrWhiteSpace(net.Host) ? "127.0.0.1" : net.Host;
+        _networkPort = (net.Port is >= 1 and <= 65535 ? net.Port : 48100).ToString();
 
         LoadDspSettings();
         LoadSpatialSettings();
@@ -130,6 +140,55 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand SelectVirtual71Command => _selectVirtual71Command;
 
     public RelayCommand SelectVirtual714Command => _selectVirtual714Command;
+
+    public RelayCommand ToggleNetworkStreamCommand => _toggleNetworkStreamCommand;
+
+    public string NetworkHost
+    {
+        get => _networkHost;
+        set
+        {
+            if (Set(ref _networkHost, value))
+            {
+                MarkDirty();
+            }
+        }
+    }
+
+    public string NetworkPort
+    {
+        get => _networkPort;
+        set
+        {
+            if (Set(ref _networkPort, value))
+            {
+                MarkDirty();
+            }
+        }
+    }
+
+    public bool NetworkStreaming
+    {
+        get => _networkStreaming;
+        private set
+        {
+            if (Set(ref _networkStreaming, value))
+            {
+                Raise(nameof(NetworkButtonLabel));
+                Raise(nameof(NetworkCanEdit));
+            }
+        }
+    }
+
+    public bool NetworkCanEdit => !_networkStreaming;
+
+    public string NetworkButtonLabel => _networkStreaming ? "Stop stream" : "Stream";
+
+    public string NetworkStatusText
+    {
+        get => _networkStatusText;
+        private set => Set(ref _networkStatusText, value);
+    }
 
     public bool SpatialEnabled
     {
@@ -1026,6 +1085,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DriftText = streaming > 0 ? $"{maxPpm:0} ppm" : "—";
         UnderrunsText = underruns.ToString();
 
+        if (_networkStreaming)
+        {
+            var netStats = _engine.GetNetworkStreamStats();
+            NetworkStatusText = netStats.DroppedPackets > 0
+                ? $"{netStats.PacketsSent} pkts · {netStats.DroppedPackets} dropped"
+                : $"{netStats.PacketsSent} pkts sent";
+        }
+
         if (_settingsDirty && (DateTime.UtcNow - _lastSave).TotalMilliseconds > 800)
         {
             Persist();
@@ -1061,6 +1128,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _settings.MuteSource = _muteSource;
         _settings.Dsp = DspProfileSettings.FromDspSettings(CurrentDspSettings());
         _settings.Spatial = SpatialProfileSettings.FromSpatialSettings(CurrentSpatialSettings());
+        _settings.Network = new NetworkStreamSettings
+        {
+            Host = string.IsNullOrWhiteSpace(_networkHost) ? "127.0.0.1" : _networkHost.Trim(),
+            Port = int.TryParse(_networkPort, out var port) && port is >= 1 and <= 65535 ? port : 48100,
+            Role = nameof(OutputRole.Mirror)
+        };
 
         _settings.Save();
         _settingsDirty = false;
@@ -1195,5 +1268,35 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Raise(nameof(IsVirtual714Mode));
         Raise(nameof(SpatialBadgeText));
         Raise(nameof(SpatialSummaryText));
+    }
+
+    private void ToggleNetworkStream()
+    {
+        if (_networkStreaming)
+        {
+            _engine.StopNetworkStream();
+            NetworkStreaming = false;
+            NetworkStatusText = "Idle";
+            return;
+        }
+
+        if (!int.TryParse(_networkPort, out var port) || port is < 1 or > 65535)
+        {
+            NetworkStatusText = "Invalid port (1-65535)";
+            return;
+        }
+
+        try
+        {
+            _engine.StartNetworkStream(_networkHost, port, OutputRole.Mirror);
+            NetworkStreaming = true;
+            NetworkStatusText = $"Streaming to {_networkHost.Trim()}:{port}";
+            MarkDirty();
+        }
+        catch (Exception ex)
+        {
+            NetworkStreaming = false;
+            NetworkStatusText = ex.Message;
+        }
     }
 }

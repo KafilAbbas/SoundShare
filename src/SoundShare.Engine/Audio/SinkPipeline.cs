@@ -33,6 +33,7 @@ internal sealed class SinkPipeline : IDisposable
     private readonly int _frameMask;
     private readonly int _ringFrames;
     private readonly int _outChannels;
+    private readonly bool _isMultiChannelBed;
     private readonly double _baseRatio;
     private readonly bool _useAntiAlias;
     private readonly float _aaAlpha;
@@ -62,6 +63,7 @@ internal sealed class SinkPipeline : IDisposable
         _sourceFormat = sourceFormat;
         _outputFormat = device.AudioClient.MixFormat;
         _outChannels = _outputFormat.Channels;
+        _isMultiChannelBed = BedRouter.IsMultiChannelBed(sourceFormat.Channels);
         _baseRatio = sourceFormat.SampleRate / (double)_outputFormat.SampleRate;
         _ratio = _baseRatio;
         _useAntiAlias = _baseRatio > 1.01;
@@ -171,10 +173,21 @@ internal sealed class SinkPipeline : IDisposable
             }
 
             var write = _writeFrame;
+            var currentRole = _roleProcessor.CurrentRole;
             for (var frame = 0; frame < frames; frame++)
             {
                 var ringOffset = (int)(write & _frameMask) * _outChannels;
                 var sourceOffset = frame * sourceChannels;
+
+                if (_isMultiChannelBed && BedRouter.RouteFrame(
+                        samples.AsSpan(sourceOffset, sourceChannels),
+                        sourceChannels,
+                        currentRole,
+                        _ring.AsSpan(ringOffset, _outChannels)))
+                {
+                    write++;
+                    continue;
+                }
 
                 if (sourceChannels == _outChannels)
                 {
@@ -307,7 +320,10 @@ internal sealed class SinkPipeline : IDisposable
                     if (!bypassFx)
                     {
                         _dsp.ProcessFrame(_dspFrame, dspSettings);
-                        _roleProcessor.ProcessFrame(_dspFrame, role);
+                        if (!_isMultiChannelBed)
+                        {
+                            _roleProcessor.ProcessFrame(_dspFrame, role);
+                        }
                         if (_outChannels >= 2 && !spatialSettings.IsTransparent)
                         {
                             var sl = _dspFrame[0];

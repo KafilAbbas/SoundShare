@@ -3,6 +3,7 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
+using SoundShare.Engine.Network;
 using SoundShare.Engine.Spatial;
 
 namespace SoundShare.Engine.Audio;
@@ -37,6 +38,8 @@ public sealed class FanOutEngine : IDisposable
     private volatile DeviceSnapshot _deviceSnapshot;
     private volatile DspSettings _dspSettings = DspSettings.Default;
     private volatile SpatialSettings _spatialSettings = SpatialSettings.Default;
+    private readonly AudioStreamServer _networkStream = new();
+    private volatile OutputRole _networkRole = OutputRole.Mirror;
 
     private WasapiLoopbackCapture? _capture;
     private WaveFormat? _captureFormat;
@@ -509,6 +512,16 @@ public sealed class FanOutEngine : IDisposable
         }
     }
 
+    public void StartNetworkStream(string host, int port, OutputRole role = OutputRole.Mirror)
+    {
+        _networkRole = Enum.IsDefined(role) ? role : OutputRole.Mirror;
+        _networkStream.Start(host, port);
+    }
+
+    public void StopNetworkStream() => _networkStream.Stop();
+
+    public NetworkStreamStats GetNetworkStreamStats() => _networkStream.GetStats();
+
     public void Stop()
     {
         lock (_lifecycleGate)
@@ -607,6 +620,7 @@ public sealed class FanOutEngine : IDisposable
         }
 
         Stop();
+        _networkStream.Dispose();
         _watcher.Dispose();
         _enumerator.Dispose();
     }
@@ -677,6 +691,11 @@ public sealed class FanOutEngine : IDisposable
             foreach (var sink in sinks)
             {
                 sink.Push(_scratch, samples);
+            }
+
+            if (_networkStream.IsActive)
+            {
+                _networkStream.SendFloatSamples(_scratch, samples, format.SampleRate, format.Channels, _networkRole);
             }
         }
     }

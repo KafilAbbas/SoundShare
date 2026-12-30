@@ -87,6 +87,13 @@ public sealed class SpatialProfileSettings
     }
 }
 
+public sealed class NetworkStreamSettings
+{
+    public string Host { get; set; } = "127.0.0.1";
+    public int Port { get; set; } = 48100;
+    public string Role { get; set; } = nameof(OutputRole.Mirror);
+}
+
 public sealed class AppSettings
 {
     private static readonly JsonSerializerOptions Options = new()
@@ -104,6 +111,8 @@ public sealed class AppSettings
     public DspProfileSettings Dsp { get; set; } = new();
 
     public SpatialProfileSettings Spatial { get; set; } = new();
+
+    public NetworkStreamSettings Network { get; set; } = new();
 
     public Dictionary<string, DeviceSetting> Devices { get; set; } = new();
 
