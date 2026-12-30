@@ -19,6 +19,7 @@ Windows plays to exactly one default output at a time. SoundShare takes the audi
 - **Silence source while sharing** — mutes the capture device output; loopback capture keeps running, so you hear only the armed outputs (no double audio from FxSound or the laptop speakers).
 - **Drift correction** — every sound card runs on its own crystal (20–200 ppm). Each sink resamples by up to ±1% to keep its buffer locked at the configured target, so long sessions never drift or click.
 - **Hot plug** — devices appearing/disappearing are picked up automatically; settings are remembered per device.
+- **Real volume control** — the per-output slider drives that device's Windows endpoint volume, so 100% is the device's full output instead of being capped by whatever Windows had set. The previous volume is restored when sharing stops.
 - **Safe by default** — the source device keeps playing normally unless you enable *Silence source while sharing*; the previous mute state is restored on stop.
 
 | | |
@@ -26,7 +27,7 @@ Windows plays to exactly one default output at a time. SoundShare takes the audi
 | Latency added per output | ~100 ms (80 ms target ring + 20 ms WASAPI buffer) |
 | Clock trim range | ±1% (±10 000 ppm), displayed live |
 | Max user delay | 500 ms per output, 1 ms steps |
-| Volume | 0–150% per output, with soft limiting above 100% |
+| Volume | 0–150% per output: 0–100% sets the Windows device volume, 100–150% adds digital boost with soft limiting |
 | Sample rates | Any source/sink combination — resampling is handled per sink |
 | Virtual endpoint | `SoundShare Virtual Audio` (optional, kernel driver) |
 
