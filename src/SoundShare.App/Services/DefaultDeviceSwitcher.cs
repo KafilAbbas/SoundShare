@@ -10,9 +10,11 @@ internal static class DefaultDeviceSwitcher
 
     public static bool TrySetDefault(string deviceId, out string? error)
     {
+        object? client = null;
         try
         {
-            var policy = (IPolicyConfig)new PolicyConfigClient();
+            client = new PolicyConfigClient();
+            var policy = (IPolicyConfig)client;
             ThrowIfFailed(policy.SetDefaultEndpoint(deviceId, RoleConsole));
             ThrowIfFailed(policy.SetDefaultEndpoint(deviceId, RoleMultimedia));
             ThrowIfFailed(policy.SetDefaultEndpoint(deviceId, RoleCommunications));
@@ -24,13 +26,22 @@ internal static class DefaultDeviceSwitcher
             error = ex.Message;
             return false;
         }
+        finally
+        {
+            if (client is not null && Marshal.IsComObject(client))
+            {
+                Marshal.ReleaseComObject(client);
+            }
+        }
     }
 
     public static bool TrySetDefault(string deviceId, int role, out string? error)
     {
+        object? client = null;
         try
         {
-            var policy = (IPolicyConfig)new PolicyConfigClient();
+            client = new PolicyConfigClient();
+            var policy = (IPolicyConfig)client;
             ThrowIfFailed(policy.SetDefaultEndpoint(deviceId, role));
             error = null;
             return true;
@@ -39,6 +50,13 @@ internal static class DefaultDeviceSwitcher
         {
             error = ex.Message;
             return false;
+        }
+        finally
+        {
+            if (client is not null && Marshal.IsComObject(client))
+            {
+                Marshal.ReleaseComObject(client);
+            }
         }
     }
 

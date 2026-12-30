@@ -9,20 +9,24 @@ internal sealed class SinkPipeline : IDisposable
     private const int BaseDelayMs = 80;
     private const int OutputLatencyMs = 20;
     private const int MaxUserDelayMs = 500;
+    private const int OverflowGuardFrames = 16;
+    private const int FadeFrames = 64;
     private const double MaxTrim = 0.01;
 
     private readonly object _sync = new();
     private readonly MMDevice _device;
-    private float _originalEndpointVolume = -1f;
     private readonly WaveFormat _sourceFormat;
     private readonly WaveFormat _outputFormat;
     private readonly WasapiOut _output;
     private readonly SinkProvider _provider;
     private readonly float[] _ring;
+    private readonly float[] _aaState;
     private readonly int _frameMask;
     private readonly int _ringFrames;
     private readonly int _outChannels;
     private readonly double _baseRatio;
+    private readonly bool _useAntiAlias;
+    private readonly float _aaAlpha;
 
     private long _writeFrame;
     private double _readFrame;
@@ -30,7 +34,8 @@ internal sealed class SinkPipeline : IDisposable
     private double _trim;
     private int _targetFrames;
     private int _userDelayMs;
-    private float _gain = 0.85f;
+    private int _fadeRemaining;
+    private float _gain = 1.0f;
     private bool _muted;
     private float _peak;
     private long _underruns;
@@ -49,6 +54,9 @@ internal sealed class SinkPipeline : IDisposable
         _outChannels = _outputFormat.Channels;
         _baseRatio = sourceFormat.SampleRate / (double)_outputFormat.SampleRate;
         _ratio = _baseRatio;
+        _useAntiAlias = _baseRatio > 1.01;
+        _aaAlpha = _useAntiAlias ? (float)Math.Clamp(1.0 / _baseRatio, 0.1, 1.0) : 1f;
+        _aaState = new float[_outChannels];
 
         var maxMs = BaseDelayMs + MaxUserDelayMs + 600;
         var needed = (int)(sourceFormat.SampleRate * (maxMs / 1000.0)) + 1024;
@@ -60,9 +68,18 @@ internal sealed class SinkPipeline : IDisposable
         _output = new WasapiOut(device, AudioClientShareMode.Shared, false, OutputLatencyMs);
         _output.PlaybackStopped += OnPlaybackStopped;
 
-        CaptureEndpointVolume();
         _targetFrames = FramesForMs(BaseDelayMs);
-        _output.Init(_provider);
+        try
+        {
+            _output.Init(_provider);
+        }
+        catch
+        {
+            _output.PlaybackStopped -= OnPlaybackStopped;
+            _output.Dispose();
+            throw;
+        }
+
         _state = SinkState.Streaming;
     }
 
@@ -80,9 +97,12 @@ internal sealed class SinkPipeline : IDisposable
             _trim = 0;
             _ratio = _baseRatio;
             _peak = 0;
+            _fadeRemaining = FadeFrames;
+            Array.Clear(_aaState, 0, _aaState.Length);
             AppendSilence(_targetFrames);
-            _output.Play();
         }
+
+        _output.Play();
     }
 
     public void Stop()
@@ -91,8 +111,9 @@ internal sealed class SinkPipeline : IDisposable
         {
             _output.Stop();
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine($"[SinkPipeline] stop failed: {ex.Message}");
         }
 
         lock (_sync)
@@ -111,12 +132,25 @@ internal sealed class SinkPipeline : IDisposable
 
         var sourceChannels = _sourceFormat.Channels;
         var frames = sampleCount / sourceChannels;
+        if (frames <= 0)
+        {
+            return;
+        }
 
         lock (_sync)
         {
             if (_disposed)
             {
                 return;
+            }
+
+            // If incoming data would overrun unread samples (e.g., stalled render device),
+            // advance the read pointer to keep occupancy strictly bounded within the ring.
+            var maxOccupancy = _ringFrames - OverflowGuardFrames;
+            var projected = (_writeFrame - _readFrame) + frames;
+            if (projected > maxOccupancy)
+            {
+                _readFrame = _writeFrame + frames - maxOccupancy;
             }
 
             var write = _writeFrame;
@@ -173,13 +207,18 @@ internal sealed class SinkPipeline : IDisposable
             return 0;
         }
 
-        var gain = _gain;
-        var muted = _muted;
         var blockPeak = 0f;
         var produced = 0;
+        var underrunLogged = false;
+        double occMs = 0;
+        double targetMs = 0;
+        double trimPpm = 0;
+        long totalFrames = 0;
 
         lock (_sync)
         {
+            var gain = _gain;
+            var muted = _muted;
             var occupancy = _writeFrame - _readFrame;
             var target = _targetFrames;
 
@@ -189,61 +228,76 @@ internal sealed class SinkPipeline : IDisposable
                 occupancy = target;
             }
 
-            if (Debug)
-            {
-                Console.WriteLine($"[sink] occ={(_writeFrame - _readFrame) * 1000.0 / _sourceFormat.SampleRate:0.0}ms target={_targetFrames * 1000.0 / _sourceFormat.SampleRate:0.0}ms trim={_trim * 1_000_000:0}ppm req={frames}f produced={produced} total={_writeFrame}");
-            }
-
             var error = (occupancy - target) / Math.Max(1.0, target);
             _trim += (Math.Clamp(error, -1.0, 1.0) * 0.02 - _trim) * 0.05;
             _trim = Math.Clamp(_trim, -MaxTrim, MaxTrim);
             _ratio = _baseRatio * (1.0 + _trim);
 
             var step = _ratio;
+            var bytesPerSample = _outputFormat.BitsPerSample / 8;
 
             while (produced < frames)
             {
                 if (_writeFrame - _readFrame < 4)
                 {
                     _underruns++;
-                    if (Debug)
-                    {
-                        Console.WriteLine($"[sink] UNDERRUN occ={(_writeFrame - _readFrame) * 1000.0 / _sourceFormat.SampleRate:0.00}ms produced={produced}/{frames}");
-                    }
+                    underrunLogged = true;
                     break;
                 }
 
                 var baseFrame = (long)_readFrame;
-                var frac = _readFrame - baseFrame;
+                var frac = (float)(_readFrame - baseFrame);
+                var frameOffset = offset + produced * frameBytes;
+                var fadeGain = 1f;
+                if (_fadeRemaining > 0)
+                {
+                    fadeGain = (FadeFrames - _fadeRemaining) / (float)FadeFrames;
+                    _fadeRemaining--;
+                }
 
                 for (var channel = 0; channel < _outChannels; channel++)
                 {
-                    var p0 = RingSample(baseFrame - 1, channel);
-                    var p1 = RingSample(baseFrame, channel);
-                    var p2 = RingSample(baseFrame + 1, channel);
-                    var p3 = RingSample(baseFrame + 2, channel);
-
-                    var value = CatmullRom(p0, p1, p2, p3, (float)frac);
-                    if (!muted)
+                    float value;
+                    if (!muted && gain > 0f)
                     {
-                        value *= gain;
+                        var p0 = RingSample(baseFrame - 1, channel);
+                        var p1 = RingSample(baseFrame, channel);
+                        var p2 = RingSample(baseFrame + 1, channel);
+                        var p3 = RingSample(baseFrame + 2, channel);
+
+                        value = CatmullRom(p0, p1, p2, p3, frac);
+                        if (_useAntiAlias)
+                        {
+                            var state = _aaState[channel] + _aaAlpha * (value - _aaState[channel]);
+                            _aaState[channel] = state;
+                            value = state;
+                        }
+
+                        value *= gain * fadeGain;
                         if (gain > 1f)
                         {
-                            value = (float)Math.Tanh(value);
+                            value = MathF.Tanh(value);
+                        }
+
+                        if (!float.IsFinite(value))
+                        {
+                            value = 0f;
+                            _aaState[channel] = 0f;
                         }
                     }
                     else
                     {
                         value = 0f;
+                        _aaState[channel] = 0f;
                     }
 
-                    var magnitude = Math.Abs(value);
+                    var magnitude = MathF.Abs(value);
                     if (magnitude > blockPeak)
                     {
                         blockPeak = magnitude;
                     }
 
-                    PcmConvert.WriteSample(buffer, offset + produced * frameBytes + channel * (_outputFormat.BitsPerSample / 8), _outputFormat, value);
+                    PcmConvert.WriteSample(buffer, frameOffset + channel * bytesPerSample, _outputFormat, value);
                 }
 
                 _readFrame += step;
@@ -257,6 +311,23 @@ internal sealed class SinkPipeline : IDisposable
 
             _peak = Math.Max(blockPeak, _peak * 0.82f);
             _playedFrames += produced;
+
+            if (Debug)
+            {
+                occMs = (_writeFrame - _readFrame) * 1000.0 / _sourceFormat.SampleRate;
+                targetMs = _targetFrames * 1000.0 / _sourceFormat.SampleRate;
+                trimPpm = _trim * 1_000_000.0;
+                totalFrames = _writeFrame;
+            }
+        }
+
+        if (Debug)
+        {
+            if (underrunLogged)
+            {
+                Console.WriteLine($"[sink] UNDERRUN occ={occMs:0.00}ms produced={produced}/{frames}");
+            }
+            Console.WriteLine($"[sink] occ={occMs:0.0}ms target={targetMs:0.0}ms trim={trimPpm:0}ppm req={frames}f produced={produced} total={totalFrames}");
         }
 
         return count;
@@ -264,50 +335,10 @@ internal sealed class SinkPipeline : IDisposable
 
     public void SetVolume(float volume)
     {
+        // Software-only gain preserves the user's Windows OS master volume even on crash/kill.
         lock (_sync)
         {
-            var appVolume = Math.Clamp(volume, 0f, 1.5f);
-            _gain = appVolume <= 1f ? 1f : appVolume;
-            ApplyEndpointVolume(appVolume);
-        }
-    }
-
-    private void CaptureEndpointVolume()
-    {
-        try
-        {
-            _originalEndpointVolume = _device.AudioEndpointVolume.MasterVolumeLevelScalar;
-        }
-        catch
-        {
-            _originalEndpointVolume = -1f;
-        }
-    }
-
-    private void ApplyEndpointVolume(float appVolume)
-    {
-        try
-        {
-            _device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(appVolume, 0f, 1f);
-        }
-        catch
-        {
-        }
-    }
-
-    private void RestoreEndpointVolume()
-    {
-        if (_originalEndpointVolume < 0f)
-        {
-            return;
-        }
-
-        try
-        {
-            _device.AudioEndpointVolume.MasterVolumeLevelScalar = _originalEndpointVolume;
-        }
-        catch
-        {
+            _gain = Math.Clamp(volume, 0f, 1.5f);
         }
     }
 
@@ -324,17 +355,34 @@ internal sealed class SinkPipeline : IDisposable
         lock (_sync)
         {
             _userDelayMs = Math.Clamp(milliseconds, 0, MaxUserDelayMs);
-            var newTarget = FramesForMs(BaseDelayMs + _userDelayMs);
+            var newTarget = Math.Min(FramesForMs(BaseDelayMs + _userDelayMs), _ringFrames - OverflowGuardFrames);
             var delta = newTarget - _targetFrames;
             _targetFrames = newTarget;
 
             if (delta > 0)
             {
-                AppendSilence(delta);
+                // Small steps slew smoothly via the drift controller; larger jumps pad safely and fade in.
+                var slewThreshold = FramesForMs(8);
+                if (delta > slewThreshold)
+                {
+                    var occupancy = _writeFrame - _readFrame;
+                    var headroom = Math.Max(0, _ringFrames - OverflowGuardFrames - (int)occupancy);
+                    var silenceFrames = Math.Min(delta, headroom);
+                    if (silenceFrames > 0)
+                    {
+                        AppendSilence(silenceFrames);
+                        _fadeRemaining = FadeFrames;
+                    }
+                }
             }
             else if (delta < 0)
             {
-                _readFrame = Math.Min(_readFrame - delta, _writeFrame);
+                var slewThreshold = FramesForMs(8);
+                if (-delta > slewThreshold)
+                {
+                    _readFrame = Math.Min(_readFrame - delta, _writeFrame);
+                    _fadeRemaining = FadeFrames;
+                }
             }
         }
     }
@@ -374,12 +422,13 @@ internal sealed class SinkPipeline : IDisposable
         {
             _output.Stop();
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine($"[SinkPipeline] dispose stop failed: {ex.Message}");
         }
 
         _output.Dispose();
-        RestoreEndpointVolume();
+        _device.Dispose();
     }
 
     private void OnPlaybackStopped(object? sender, StoppedEventArgs e)
@@ -423,7 +472,7 @@ internal sealed class SinkPipeline : IDisposable
         return _ring[(int)(frame & _frameMask) * _outChannels + channel];
     }
 
-    private static float CatmullRom(float p0, float p1, float p2, float p3, float t)
+    internal static float CatmullRom(float p0, float p1, float p2, float p3, float t)
     {
         var t2 = t * t;
         var t3 = t2 * t;
@@ -436,7 +485,7 @@ internal sealed class SinkPipeline : IDisposable
     private int FramesForMs(int milliseconds) =>
         (int)(_sourceFormat.SampleRate * (milliseconds / 1000.0));
 
-    private static int NextPowerOfTwo(int value)
+    internal static int NextPowerOfTwo(int value)
     {
         var result = 1;
         while (result < value)

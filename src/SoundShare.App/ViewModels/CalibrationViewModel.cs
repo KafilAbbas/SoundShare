@@ -178,6 +178,7 @@ public sealed class CalibrationViewModel : ObservableObject, IDisposable
     private bool _isRunning;
     private bool _canApply;
     private bool _manual;
+    private int _disposed;
     private string _progressText = "Ready when you are.";
     private AudioInputInfo? _selectedInput;
 
@@ -293,6 +294,11 @@ public sealed class CalibrationViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _cts?.Cancel();
         _cts?.Dispose();
         _cts = null;
@@ -300,11 +306,13 @@ public sealed class CalibrationViewModel : ObservableObject, IDisposable
 
     private async Task MeasureTargetAsync(CalibrationTarget target)
     {
-        if (target.SelectedMic is null || IsRunning)
+        if (Volatile.Read(ref _disposed) != 0 || target.SelectedMic is null || IsRunning)
         {
             return;
         }
 
+        var cts = new CancellationTokenSource();
+        _cts = cts;
         IsRunning = true;
         target.SetBusy(true);
         target.Reset();
@@ -313,31 +321,54 @@ public sealed class CalibrationViewModel : ObservableObject, IDisposable
 
         try
         {
-            var measurement = await _measurer.MeasureAsync(target.DeviceId, target.SelectedMic.Id, CancellationToken.None, 3, 8);
-            target.Apply(measurement);
-            RecomputeDelays();
+            var measurement = await _measurer.MeasureAsync(target.DeviceId, target.SelectedMic.Id, cts.Token, 3, 8);
+            if (Volatile.Read(ref _disposed) == 0 && !cts.IsCancellationRequested)
+            {
+                target.Apply(measurement);
+                RecomputeDelays();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                target.Reset();
+                ProgressText = "Cancelled.";
+            }
         }
         catch (Exception ex)
         {
-            ProgressText = "Measurement failed: " + ex.Message;
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                ProgressText = "Measurement failed: " + ex.Message;
+            }
         }
         finally
         {
-            target.SetBusy(false);
-            IsRunning = false;
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                target.SetBusy(false);
+                IsRunning = false;
+            }
+            if (ReferenceEquals(_cts, cts))
+            {
+                _cts = null;
+            }
+            cts.Dispose();
         }
     }
 
     private async Task RunAsync()
     {
-        if (_selectedInput is null || IsRunning)
+        if (Volatile.Read(ref _disposed) != 0 || _selectedInput is null || IsRunning)
         {
             return;
         }
 
+        var cts = new CancellationTokenSource();
+        _cts = cts;
         IsRunning = true;
         CanApply = false;
-        _cts = new CancellationTokenSource();
 
         foreach (var target in Targets)
         {
@@ -349,7 +380,7 @@ public sealed class CalibrationViewModel : ObservableObject, IDisposable
             var index = 0;
             foreach (var target in Targets)
             {
-                if (_cts.IsCancellationRequested)
+                if (Volatile.Read(ref _disposed) != 0 || cts.IsCancellationRequested)
                 {
                     break;
                 }
@@ -358,25 +389,45 @@ public sealed class CalibrationViewModel : ObservableObject, IDisposable
                 ProgressText = $"Measuring {index} of {Targets.Count}: {target.Name}";
                 target.SetMeasuring();
 
-                var measurement = await _measurer.MeasureAsync(target.DeviceId, _selectedInput.Id, _cts.Token, 3, 8);
+                var measurement = await _measurer.MeasureAsync(target.DeviceId, _selectedInput.Id, cts.Token, 3, 8);
+                if (Volatile.Read(ref _disposed) != 0 || cts.IsCancellationRequested)
+                {
+                    break;
+                }
+
                 target.Apply(measurement);
             }
 
-            RecomputeDelays();
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                RecomputeDelays();
+            }
         }
         catch (OperationCanceledException)
         {
-            ProgressText = "Cancelled.";
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                ProgressText = "Cancelled.";
+            }
         }
         catch (Exception ex)
         {
-            ProgressText = "Tuning failed: " + ex.Message;
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                ProgressText = "Tuning failed: " + ex.Message;
+            }
         }
         finally
         {
-            IsRunning = false;
-            _cts?.Dispose();
-            _cts = null;
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                IsRunning = false;
+            }
+            if (ReferenceEquals(_cts, cts))
+            {
+                _cts = null;
+            }
+            cts.Dispose();
         }
     }
 

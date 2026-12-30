@@ -11,7 +11,7 @@ $enum = pnputil /enum-drivers
 $current = ""
 foreach ($line in $enum) {
     if ($line -match "Published Name\s*:\s*(oem\d+\.inf)") { $current = $Matches[1] }
-    if ($line -match "Provider Name\s*:\s*SoundShare") {
+    if ($line -match "Provider Name\s*:\s*SoundShare\s*$") {
         Write-Host "  deleting $current"
         pnputil /delete-driver $current /uninstall /force
     }

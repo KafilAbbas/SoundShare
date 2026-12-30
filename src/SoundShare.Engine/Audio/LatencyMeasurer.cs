@@ -1,3 +1,4 @@
+using System.Buffers;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
@@ -22,7 +23,7 @@ public sealed class LatencyMeasurer
     private const double ChirpEndHz = 3500;
     private const int AnalysisRate = 8000;
     private const double MaxLatencyMs = 1200;
-    private const int LoopWarmUpMs = 1600;
+    private const int MaxRecordingSeconds = 6;
 
     public async Task<LatencyMeasurement> MeasureAsync(
         string renderDeviceId,
@@ -39,7 +40,8 @@ public sealed class LatencyMeasurer
         while (samples.Count < repetitions && attempts < maxAttempts && !token.IsCancellationRequested)
         {
             attempts++;
-            var measurement = await Task.Run(() => Measure(renderDeviceId, captureDeviceId, token, warmUpMs), token);
+            var measurement = await Task.Run(() => Measure(renderDeviceId, captureDeviceId, token, warmUpMs), token)
+                .ConfigureAwait(false);
 
             if (measurement.Success)
             {
@@ -52,7 +54,7 @@ public sealed class LatencyMeasurer
 
             if (samples.Count < repetitions && !token.IsCancellationRequested)
             {
-                await Task.Delay(120, token);
+                await Task.Delay(120, token).ConfigureAwait(false);
             }
         }
 
@@ -107,8 +109,8 @@ public sealed class LatencyMeasurer
     {
         using var enumerator = new MMDeviceEnumerator();
 
-        MMDevice render;
-        MMDevice mic;
+        MMDevice? render = null;
+        MMDevice? mic = null;
         string renderName;
 
         try
@@ -119,68 +121,77 @@ public sealed class LatencyMeasurer
         }
         catch (Exception ex)
         {
-            return new LatencyMeasurement(renderDeviceId, "", 0, 0, 0, false, ex.Message);
+            render?.Dispose();
+            mic?.Dispose();
+            return new LatencyMeasurement(renderDeviceId, string.Empty, 0, 0, 0, false, ex.Message);
         }
-
-        float originalVolume = 1f;
-
-        var volumeChanged = false;
 
         try
         {
-            try
-        {
-                var endpointVolume = render.AudioEndpointVolume;
-                originalVolume = endpointVolume.MasterVolumeLevelScalar;
-                if (originalVolume < 0.99f)
-                {
-                    endpointVolume.MasterVolumeLevelScalar = 1f;
-                    volumeChanged = true;
-                }
-            }
-            catch
-            {
-            }
-            
             var renderFormat = render.AudioClient.MixFormat;
             var chirp = BuildChirp(renderFormat.SampleRate, ChirpMs, ChirpStartHz, ChirpEndHz);
 
-            var mono = new List<float>(48000 * 3);
+            using var capture = new WasapiCapture(mic);
+            var micFormat = capture.WaveFormat;
+            var maxFrames = micFormat.SampleRate * MaxRecordingSeconds;
+            var mono = new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3));
             var gate = new object();
             var capturedFrames = 0;
 
-            using var capture = new WasapiCapture(mic);
-            var micFormat = capture.WaveFormat;
-
             capture.DataAvailable += (_, e) =>
             {
-                var scratch = new float[e.BytesRecorded / 2 + 16];
-                var sampleCount = PcmConvert.ToFloat(e.Buffer, e.BytesRecorded, micFormat, scratch);
-                if (sampleCount <= 0)
+                if (e.BytesRecorded <= 0)
                 {
                     return;
                 }
 
-                var channels = micFormat.Channels;
-                var frames = sampleCount / channels;
-
-                lock (gate)
+                var rentedSize = e.BytesRecorded / Math.Max(1, micFormat.BitsPerSample / 8) + 16;
+                var scratch = ArrayPool<float>.Shared.Rent(rentedSize);
+                try
                 {
-                    for (var frame = 0; frame < frames; frame++)
+                    var sampleCount = PcmConvert.ToFloat(e.Buffer, e.BytesRecorded, micFormat, scratch);
+                    if (sampleCount <= 0)
                     {
-                        var sum = 0f;
-                        for (var channel = 0; channel < channels; channel++)
-                        {
-                            sum += scratch[frame * channels + channel];
-                        }
-                        mono.Add(sum / channels);
+                        return;
                     }
-                    capturedFrames += frames;
+
+                    var channels = micFormat.Channels;
+                    var frames = sampleCount / channels;
+
+                    lock (gate)
+                    {
+                        var remaining = maxFrames - capturedFrames;
+                        if (remaining <= 0)
+                        {
+                            return;
+                        }
+
+                        var toTake = Math.Min(frames, remaining);
+                        for (var frame = 0; frame < toTake; frame++)
+                        {
+                            var sum = 0f;
+                            var baseIndex = frame * channels;
+                            for (var channel = 0; channel < channels; channel++)
+                            {
+                                sum += scratch[baseIndex + channel];
+                            }
+                            mono.Add(sum / channels);
+                        }
+                        capturedFrames += toTake;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(scratch);
                 }
             };
 
             capture.StartRecording();
-            Thread.Sleep(warmUpMs);
+            if (token.WaitHandle.WaitOne(warmUpMs))
+            {
+                capture.StopRecording();
+                return new LatencyMeasurement(renderDeviceId, renderName, 0, 0, 0, false, "Cancelled");
+            }
 
             int startFrames;
             lock (gate)
@@ -192,21 +203,21 @@ public sealed class LatencyMeasurer
             {
                 player.Init(new ChirpProvider(chirp, renderFormat));
                 player.Play();
-                Thread.Sleep((int)(ChirpMs + MaxLatencyMs + 300));
+                _ = token.WaitHandle.WaitOne((int)(ChirpMs + MaxLatencyMs + 300));
                 player.Stop();
             }
 
             capture.StopRecording();
 
+            if (token.IsCancellationRequested)
+            {
+                return new LatencyMeasurement(renderDeviceId, renderName, 0, 0, 0, false, "Cancelled");
+            }
+
             float[] recording;
             lock (gate)
             {
                 recording = mono.ToArray();
-            }
-
-            if (token.IsCancellationRequested)
-            {
-                return new LatencyMeasurement(renderDeviceId, renderName, 0, 0, 0, false, "Cancelled");
             }
 
             return Analyze(renderDeviceId, renderName, recording, micFormat.SampleRate, startFrames);
@@ -217,24 +228,18 @@ public sealed class LatencyMeasurer
         }
         finally
         {
-            if (volumeChanged)
-            {
-                try
-                {
-                    render.AudioEndpointVolume.MasterVolumeLevelScalar = originalVolume;
-                }
-                catch
-                {
-                }
-            }
-
             render.Dispose();
             mic.Dispose();
         }
     }
 
-    private static LatencyMeasurement Analyze(string deviceId, string deviceName, float[] recording, int micRate, int startFrames)
+    internal static LatencyMeasurement Analyze(string deviceId, string deviceName, float[] recording, int micRate, int startFrames)
     {
+        if (micRate <= 0)
+        {
+            return new LatencyMeasurement(deviceId, deviceName, 0, 0, 0, false, "Invalid sample rate");
+        }
+
         var decimation = Math.Max(1, (int)Math.Round(micRate / (double)AnalysisRate));
         var rate = micRate / (double)decimation;
         var rec = Decimate(recording, decimation);
@@ -249,7 +254,8 @@ public sealed class LatencyMeasurer
         var energy = new double[rec.Length + 1];
         for (var i = 0; i < rec.Length; i++)
         {
-            energy[i + 1] = energy[i] + rec[i] * (double)rec[i];
+            var s = float.IsFinite(rec[i]) ? rec[i] : 0.0;
+            energy[i + 1] = energy[i] + s * s;
         }
 
         var referenceEnergy = 0.0;
@@ -270,18 +276,45 @@ public sealed class LatencyMeasurer
             return new LatencyMeasurement(deviceId, deviceName, 0, 0, 0, false, "No room for analysis");
         }
 
+        // O(N log N) cross-correlation via FFT: IFFT(FFT(rec) * conj(FFT(reference))).
+        var fftSize = NextPowerOfTwo(rec.Length + reference.Length - 1);
+        var recRe = new double[fftSize];
+        var recIm = new double[fftSize];
+        var refRe = new double[fftSize];
+        var refIm = new double[fftSize];
+
+        for (var i = 0; i < rec.Length; i++)
+        {
+            recRe[i] = float.IsFinite(rec[i]) ? rec[i] : 0.0;
+        }
+
+        for (var i = 0; i < reference.Length; i++)
+        {
+            refRe[i] = reference[i];
+        }
+
+        Fft(recRe, recIm, inverse: false);
+        Fft(refRe, refIm, inverse: false);
+
+        for (var k = 0; k < fftSize; k++)
+        {
+            var ar = recRe[k];
+            var ai = recIm[k];
+            var br = refRe[k];
+            var bi = refIm[k];
+            recRe[k] = ar * br + ai * bi;
+            recIm[k] = ai * br - ar * bi;
+        }
+
+        Fft(recRe, recIm, inverse: true);
+
         var bestLag = -1;
         var bestScore = double.NegativeInfinity;
         var bestLevel = 0.0;
 
         for (var lag = minLag; lag <= maxLag; lag++)
         {
-            var numerator = 0.0;
-            for (var i = 0; i < reference.Length; i++)
-            {
-                numerator += rec[lag + i] * (double)reference[i];
-            }
-
+            var numerator = recRe[lag];
             var windowEnergy = energy[lag + reference.Length] - energy[lag];
             if (windowEnergy <= 1e-9)
             {
@@ -319,7 +352,7 @@ public sealed class LatencyMeasurer
         return new LatencyMeasurement(deviceId, deviceName, latencyMs, bestScore, bestLevel, true, null);
     }
 
-    private static float[] BuildChirp(double sampleRate, double durationMs, double startHz, double endHz)
+    internal static float[] BuildChirp(double sampleRate, double durationMs, double startHz, double endHz)
     {
         var count = (int)(sampleRate * durationMs / 1000.0);
         var data = new float[count];
@@ -337,7 +370,7 @@ public sealed class LatencyMeasurer
         return data;
     }
 
-    private static float[] Decimate(float[] source, int factor)
+    internal static float[] Decimate(float[] source, int factor)
     {
         if (factor <= 1)
         {
@@ -359,6 +392,77 @@ public sealed class LatencyMeasurer
         }
 
         return result;
+    }
+
+    internal static int NextPowerOfTwo(int value)
+    {
+        var result = 1;
+        while (result < value)
+        {
+            result <<= 1;
+        }
+        return result;
+    }
+
+    internal static void Fft(double[] re, double[] im, bool inverse)
+    {
+        var n = re.Length;
+        for (int i = 1, j = 0; i < n; i++)
+        {
+            var bit = n >> 1;
+            for (; (j & bit) != 0; bit >>= 1)
+            {
+                j ^= bit;
+            }
+            j ^= bit;
+
+            if (i < j)
+            {
+                (re[i], re[j]) = (re[j], re[i]);
+                (im[i], im[j]) = (im[j], im[i]);
+            }
+        }
+
+        var sign = inverse ? 2.0 * Math.PI : -2.0 * Math.PI;
+        for (var len = 2; len <= n; len <<= 1)
+        {
+            var angle = sign / len;
+            var wLenRe = Math.Cos(angle);
+            var wLenIm = Math.Sin(angle);
+            var half = len >> 1;
+
+            for (var i = 0; i < n; i += len)
+            {
+                var wRe = 1.0;
+                var wIm = 0.0;
+                for (var j = 0; j < half; j++)
+                {
+                    var uRe = re[i + j];
+                    var uIm = im[i + j];
+                    var vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
+                    var vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
+
+                    re[i + j] = uRe + vRe;
+                    im[i + j] = uIm + vIm;
+                    re[i + j + half] = uRe - vRe;
+                    im[i + j + half] = uIm - vIm;
+
+                    var nextRe = wRe * wLenRe - wIm * wLenIm;
+                    wIm = wRe * wLenIm + wIm * wLenRe;
+                    wRe = nextRe;
+                }
+            }
+        }
+
+        if (inverse)
+        {
+            var invN = 1.0 / n;
+            for (var i = 0; i < n; i++)
+            {
+                re[i] *= invN;
+                im[i] *= invN;
+            }
+        }
     }
 
     private sealed class ChirpProvider : IWaveProvider

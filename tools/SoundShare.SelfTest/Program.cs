@@ -50,8 +50,8 @@ if (args.Contains("--volume-map", StringComparer.OrdinalIgnoreCase))
     Thread.Sleep(400);
     var restored = mapDevice.AudioEndpointVolume.MasterVolumeLevelScalar;
 
-    var ok = Math.Abs(at150 - 1.0) < 0.03 && Math.Abs(at40 - 0.4) < 0.03 && Math.Abs(restored - original) < 0.03;
-    Console.WriteLine($"original={original:0.00} at150={at150:0.00} at40={at40:0.00} restored={restored:0.00}");
+    var ok = Math.Abs(at150 - original) < 0.03 && Math.Abs(at40 - original) < 0.03 && Math.Abs(restored - original) < 0.03;
+    Console.WriteLine($"softwareGainOnly: original={original:0.00} at150={at150:0.00} at40={at40:0.00} restored={restored:0.00}");
     Console.WriteLine(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

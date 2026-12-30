@@ -13,6 +13,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tools", "tools", "{245A3F3F
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SoundShare.SelfTest", "tools\SoundShare.SelfTest\SoundShare.SelfTest.csproj", "{EB5BF20A-7871-4074-965F-CB9BA639EFA9}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{B2E3F4A5-6C7D-8E9F-0A1B-2C3D4E5F6071}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SoundShare.Engine.Tests", "tests\SoundShare.Engine.Tests\SoundShare.Engine.Tests.csproj", "{C3D4E5F6-7A8B-9C0D-1E2F-3A4B5C6D7E8F}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -34,10 +38,15 @@ Global
 		{EB5BF20A-7871-4074-965F-CB9BA639EFA9}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{EB5BF20A-7871-4074-965F-CB9BA639EFA9}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{EB5BF20A-7871-4074-965F-CB9BA639EFA9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C3D4E5F6-7A8B-9C0D-1E2F-3A4B5C6D7E8F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C3D4E5F6-7A8B-9C0D-1E2F-3A4B5C6D7E8F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C3D4E5F6-7A8B-9C0D-1E2F-3A4B5C6D7E8F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C3D4E5F6-7A8B-9C0D-1E2F-3A4B5C6D7E8F}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{49DDBC59-50EB-4B70-A50E-FD7B8B26F235} = {75169369-B497-4559-A69E-A014F8950ED7}
 		{66BF0E64-D906-43BE-905C-D47103C0FF21} = {75169369-B497-4559-A69E-A014F8950ED7}
 		{EB5BF20A-7871-4074-965F-CB9BA639EFA9} = {245A3F3F-3B74-46DA-BA3F-9FD6D96F38C6}
+		{C3D4E5F6-7A8B-9C0D-1E2F-3A4B5C6D7E8F} = {B2E3F4A5-6C7D-8E9F-0A1B-2C3D4E5F6071}
 	EndGlobalSection
 EndGlobal

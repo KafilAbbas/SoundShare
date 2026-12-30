@@ -22,7 +22,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private AudioEndpointInfo? _selectedSource;
     private bool _isRunning;
-    private bool _refreshPending;
+    private int _refreshPending;
     private bool _settingsDirty;
     private DateTime _lastSave = DateTime.MinValue;
     private double _captureLevel;
@@ -32,7 +32,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private string _driftText = "—";
     private string _underrunsText = "0";
     private string _deviceCountText = "0";
-    private bool _disposed;
+    private int _disposed;
     private bool _followDefault;
     private bool _refreshingSources;
     private bool _clickSync;
@@ -353,12 +353,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         _timer.Stop();
         Persist();
         _engine.DevicesChanged -= OnEngineDevicesChanged;
@@ -484,24 +483,39 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void RebuildDevices()
     {
-        foreach (var old in Devices)
+        var sourceId = _selectedSource?.Id;
+        var desired = _engine.Devices
+            .Where(d => !string.Equals(d.Id, sourceId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var desiredIds = new HashSet<string>(desired.Select(d => d.Id), StringComparer.OrdinalIgnoreCase);
+
+        for (var i = Devices.Count - 1; i >= 0; i--)
         {
-            old.Edited -= OnDeviceEdited;
+            if (!desiredIds.Contains(Devices[i].Id))
+            {
+                Devices[i].Edited -= OnDeviceEdited;
+                Devices.RemoveAt(i);
+            }
         }
 
-        Devices.Clear();
-
-        var sourceId = _selectedSource?.Id;
-        foreach (var device in _engine.Devices)
+        var existingById = Devices.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < desired.Count; i++)
         {
-            if (string.Equals(device.Id, sourceId, StringComparison.OrdinalIgnoreCase))
+            var info = desired[i];
+            if (existingById.TryGetValue(info.Id, out var existing))
             {
-                continue;
+                var currentIndex = Devices.IndexOf(existing);
+                if (currentIndex != i && currentIndex >= 0)
+                {
+                    Devices.Move(currentIndex, i);
+                }
             }
-
-            var vm = new DeviceViewModel(_engine, device);
-            vm.Edited += OnDeviceEdited;
-            Devices.Add(vm);
+            else
+            {
+                var vm = new DeviceViewModel(_engine, info);
+                vm.Edited += OnDeviceEdited;
+                Devices.Insert(i, vm);
+            }
         }
 
         DeviceCountText = Devices.Count.ToString();
@@ -626,10 +640,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void MarkDirty() => _settingsDirty = true;
 
-    private void OnEngineDevicesChanged(object? sender, EventArgs e) => _refreshPending = true;
+    private void OnEngineDevicesChanged(object? sender, EventArgs e) =>
+        Interlocked.Exchange(ref _refreshPending, 1);
 
     private void OnEngineStopped(object? sender, EventArgs e)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher is null)
         {
@@ -638,16 +658,21 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         dispatcher.BeginInvoke(() =>
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             IsRunning = false;
+            ClickSync = false;
             ErrorText = "Capture stopped because the source device went away.";
         });
     }
 
     private void OnTick(object? sender, EventArgs e)
     {
-        if (_refreshPending)
+        if (Interlocked.Exchange(ref _refreshPending, 0) != 0)
         {
-            _refreshPending = false;
             ReloadDevices();
         }
 

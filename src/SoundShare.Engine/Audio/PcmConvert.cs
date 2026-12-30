@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using NAudio.Wave;
 
 namespace SoundShare.Engine.Audio;
@@ -14,18 +16,39 @@ internal static class PcmConvert
 
     public static int ToFloat(byte[] source, int byteCount, WaveFormat format, float[] destination)
     {
-        var frameBytes = FrameBytes(format);
-        if (frameBytes <= 0)
+        if (byteCount <= 0 || source.Length == 0 || destination.Length == 0)
         {
             return 0;
         }
 
-        var frames = byteCount / frameBytes;
+        var clampedBytes = Math.Min(byteCount, source.Length);
+        return ToFloat(source.AsSpan(0, clampedBytes), format, destination.AsSpan());
+    }
+
+    public static int ToFloat(ReadOnlySpan<byte> source, WaveFormat format, Span<float> destination)
+    {
+        var frameBytes = FrameBytes(format);
+        if (frameBytes <= 0 || source.IsEmpty || destination.IsEmpty)
+        {
+            return 0;
+        }
+
+        var frames = source.Length / frameBytes;
+        var maxFrames = destination.Length / Math.Max(1, format.Channels);
+        if (frames > maxFrames)
+        {
+            frames = maxFrames;
+        }
+
         var samples = frames * format.Channels;
+        if (samples <= 0)
+        {
+            return 0;
+        }
 
         if (IsFloat(format) && format.BitsPerSample == 32)
         {
-            Buffer.BlockCopy(source, 0, destination, 0, samples * 4);
+            source[..(samples * 4)].CopyTo(MemoryMarshal.AsBytes(destination));
             return samples;
         }
 
@@ -34,7 +57,7 @@ internal static class PcmConvert
             case 16:
                 for (var i = 0; i < samples; i++)
                 {
-                    destination[i] = BitConverter.ToInt16(source, i * 2) / 32768f;
+                    destination[i] = BinaryPrimitives.ReadInt16LittleEndian(source.Slice(i * 2, 2)) / 32768f;
                 }
                 break;
             case 24:
@@ -52,7 +75,7 @@ internal static class PcmConvert
             case 32:
                 for (var i = 0; i < samples; i++)
                 {
-                    destination[i] = BitConverter.ToInt32(source, i * 4) / 2147483648f;
+                    destination[i] = BinaryPrimitives.ReadInt32LittleEndian(source.Slice(i * 4, 4)) / 2147483648f;
                 }
                 break;
             default:
@@ -64,27 +87,24 @@ internal static class PcmConvert
 
     public static void WriteSample(byte[] destination, int offset, WaveFormat format, float sample)
     {
+        if (!float.IsFinite(sample))
+        {
+            sample = 0f;
+        }
+
         sample = sample > 1f ? 1f : sample < -1f ? -1f : sample;
 
         if (IsFloat(format) && format.BitsPerSample == 32)
         {
-            var bits = BitConverter.SingleToInt32Bits(sample);
-            destination[offset] = (byte)bits;
-            destination[offset + 1] = (byte)(bits >> 8);
-            destination[offset + 2] = (byte)(bits >> 16);
-            destination[offset + 3] = (byte)(bits >> 24);
+            BinaryPrimitives.WriteInt32LittleEndian(destination.AsSpan(offset, 4), BitConverter.SingleToInt32Bits(sample));
             return;
         }
 
         switch (format.BitsPerSample)
         {
             case 16:
-            {
-                var value = (short)(sample * 32767f);
-                destination[offset] = (byte)value;
-                destination[offset + 1] = (byte)(value >> 8);
+                BinaryPrimitives.WriteInt16LittleEndian(destination.AsSpan(offset, 2), (short)(sample * 32767f));
                 break;
-            }
             case 24:
             {
                 var value = (int)(sample * 8388607f);
@@ -94,14 +114,8 @@ internal static class PcmConvert
                 break;
             }
             case 32:
-            {
-                var value = (int)(sample * 2147483647f);
-                destination[offset] = (byte)value;
-                destination[offset + 1] = (byte)(value >> 8);
-                destination[offset + 2] = (byte)(value >> 16);
-                destination[offset + 3] = (byte)(value >> 24);
+                BinaryPrimitives.WriteInt32LittleEndian(destination.AsSpan(offset, 4), (int)(sample * 2147483647f));
                 break;
-            }
         }
     }
 

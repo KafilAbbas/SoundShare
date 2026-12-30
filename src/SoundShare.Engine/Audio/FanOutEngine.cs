@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using SoundShare.Engine.Models;
@@ -14,27 +15,41 @@ public sealed class FanOutEngine : IDisposable
         public bool Muted;
     }
 
+    private readonly record struct SinkConfigSnapshot(float Volume, int DelayMs, bool Muted);
+
+    private sealed record DeviceSnapshot(IReadOnlyList<AudioEndpointInfo> Devices, string? DefaultDeviceId);
+
     private readonly MMDeviceEnumerator _enumerator = new();
     private readonly DeviceWatcher _watcher;
-    private readonly object _gate = new();
+    private readonly object _lifecycleGate = new();
+    private readonly object _stateGate = new();
+    private readonly object _captureGate = new();
+    private readonly object _muteGate = new();
     private readonly Dictionary<string, SinkPipeline> _sinks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SinkConfig> _configs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _errors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Task> _pendingDisposals = new(StringComparer.OrdinalIgnoreCase);
+
+    private volatile SinkPipeline[] _activeSinks = Array.Empty<SinkPipeline>();
+    private volatile DeviceSnapshot _deviceSnapshot;
 
     private WasapiLoopbackCapture? _capture;
+    private WaveFormat? _captureFormat;
     private float[] _scratch = new float[16_384];
     private float _capturePeak;
     private bool _running;
-    private bool _disposed;
+    private int _disposed;
+    private long _sessionId;
     private string? _sourceId;
     private Thread? _keepAliveThread;
     private CancellationTokenSource? _keepAliveCts;
-    private readonly System.Diagnostics.Stopwatch _feedClock = new();
+    private readonly Stopwatch _feedClock = new();
     private long _fedFrames;
     private bool _idleFeeding;
-    private bool _clickSync;
+    private volatile bool _clickSync;
     private MMDevice? _sourceDevice;
     private bool _sourceWasMuted;
+    private bool _appliedSourceMute;
     private bool _muteSource;
 
     private const int KeepAliveIntervalMs = 10;
@@ -44,23 +59,23 @@ public sealed class FanOutEngine : IDisposable
     {
         _watcher = new DeviceWatcher(_enumerator);
         _watcher.Changed += (_, _) => DevicesChanged?.Invoke(this, EventArgs.Empty);
-        Devices = AudioDeviceCatalog.EnumerateRenderDevices(out var defaultId);
-        DefaultDeviceId = defaultId;
+        var devices = AudioDeviceCatalog.EnumerateRenderDevices(out var defaultId);
+        _deviceSnapshot = new DeviceSnapshot(devices, defaultId);
     }
 
     public event EventHandler? DevicesChanged;
 
     public event EventHandler? Stopped;
 
-    public IReadOnlyList<AudioEndpointInfo> Devices { get; private set; }
+    public IReadOnlyList<AudioEndpointInfo> Devices => _deviceSnapshot.Devices;
 
-    public string? DefaultDeviceId { get; private set; }
+    public string? DefaultDeviceId => _deviceSnapshot.DefaultDeviceId;
 
     public bool IsRunning
     {
         get
         {
-            lock (_gate)
+            lock (_stateGate)
             {
                 return _running;
             }
@@ -71,7 +86,7 @@ public sealed class FanOutEngine : IDisposable
     {
         get
         {
-            lock (_gate)
+            lock (_stateGate)
             {
                 return _sourceId;
             }
@@ -80,13 +95,13 @@ public sealed class FanOutEngine : IDisposable
 
     public void RefreshDevices()
     {
-        Devices = AudioDeviceCatalog.EnumerateRenderDevices(out var defaultId);
-        DefaultDeviceId = defaultId;
+        var devices = AudioDeviceCatalog.EnumerateRenderDevices(out var defaultId);
+        _deviceSnapshot = new DeviceSnapshot(devices, defaultId);
     }
 
     public bool SinkEnabled(string deviceId)
     {
-        lock (_gate)
+        lock (_stateGate)
         {
             return Config(deviceId).Enabled;
         }
@@ -94,7 +109,7 @@ public sealed class FanOutEngine : IDisposable
 
     public float SinkVolume(string deviceId)
     {
-        lock (_gate)
+        lock (_stateGate)
         {
             return Config(deviceId).Volume;
         }
@@ -102,7 +117,7 @@ public sealed class FanOutEngine : IDisposable
 
     public int SinkDelayMs(string deviceId)
     {
-        lock (_gate)
+        lock (_stateGate)
         {
             return Config(deviceId).DelayMs;
         }
@@ -110,7 +125,7 @@ public sealed class FanOutEngine : IDisposable
 
     public bool SinkMuted(string deviceId)
     {
-        lock (_gate)
+        lock (_stateGate)
         {
             return Config(deviceId).Muted;
         }
@@ -118,7 +133,11 @@ public sealed class FanOutEngine : IDisposable
 
     public void SetSinkEnabled(string deviceId, bool enabled)
     {
-        lock (_gate)
+        SinkConfigSnapshot? startConfig = null;
+        WaveFormat? format = null;
+        long sessionId;
+
+        lock (_stateGate)
         {
             var config = Config(deviceId);
             if (config.Enabled == enabled)
@@ -129,84 +148,108 @@ public sealed class FanOutEngine : IDisposable
             config.Enabled = enabled;
             _errors.Remove(deviceId);
 
-            if (!_running)
+            if (!_running || _captureFormat is null)
             {
                 return;
             }
 
             if (enabled)
             {
-                StartSinkLocked(deviceId);
+                if (_sinks.ContainsKey(deviceId))
+                {
+                    return;
+                }
+
+                startConfig = new SinkConfigSnapshot(config.Volume, config.DelayMs, config.Muted);
+                format = _captureFormat;
+                sessionId = _sessionId;
             }
             else
             {
-                StopSinkLocked(deviceId);
+                var removed = RemoveSinkLocked(deviceId);
+                if (removed is not null)
+                {
+                    ScheduleSinkDisposalLocked(deviceId, removed);
+                }
+                return;
             }
+        }
+
+        if (startConfig is not null && format is not null)
+        {
+            StartSinkOutsideLock(deviceId, format, startConfig.Value, sessionId);
         }
     }
 
     public void SetSinkVolume(string deviceId, float volume)
     {
-        lock (_gate)
+        SinkPipeline? sink;
+        var clamped = Math.Clamp(volume, 0f, 1.5f);
+        lock (_stateGate)
         {
-            Config(deviceId).Volume = Math.Clamp(volume, 0f, 1.5f);
-            if (_sinks.TryGetValue(deviceId, out var sink))
-            {
-                sink.SetVolume(volume);
-            }
+            Config(deviceId).Volume = clamped;
+            _sinks.TryGetValue(deviceId, out sink);
         }
+
+        sink?.SetVolume(clamped);
     }
 
     public void SetSinkDelay(string deviceId, int milliseconds)
     {
-        lock (_gate)
+        SinkPipeline? sink;
+        var delay = Math.Clamp(milliseconds, 0, 500);
+        lock (_stateGate)
         {
-            var delay = Math.Clamp(milliseconds, 0, 500);
             Config(deviceId).DelayMs = delay;
-            if (_sinks.TryGetValue(deviceId, out var sink))
-            {
-                sink.SetDelayMs(delay);
-            }
+            _sinks.TryGetValue(deviceId, out sink);
         }
+
+        sink?.SetDelayMs(delay);
     }
 
     public void SetSinkMuted(string deviceId, bool muted)
     {
-        lock (_gate)
+        SinkPipeline? sink;
+        lock (_stateGate)
         {
             Config(deviceId).Muted = muted;
-            if (_sinks.TryGetValue(deviceId, out var sink))
-            {
-                sink.SetMuted(muted);
-            }
+            _sinks.TryGetValue(deviceId, out sink);
         }
+
+        sink?.SetMuted(muted);
     }
 
     public SinkStats GetSinkStats(string deviceId)
     {
-        lock (_gate)
-        {
-            var config = Config(deviceId);
-            if (_sinks.TryGetValue(deviceId, out var sink))
-            {
-                return sink.GetStats(config.Enabled);
-            }
+        SinkPipeline? sink;
+        bool enabled;
+        string? error;
 
-            _errors.TryGetValue(deviceId, out var error);
-            return new SinkStats(
-                config.Enabled,
-                error is null ? SinkState.Stopped : SinkState.Error,
-                0f,
-                0,
-                0,
-                0,
-                error);
+        lock (_stateGate)
+        {
+            enabled = Config(deviceId).Enabled;
+            _sinks.TryGetValue(deviceId, out sink);
+            _errors.TryGetValue(deviceId, out error);
         }
+
+        if (sink is not null)
+        {
+            return sink.GetStats(enabled);
+        }
+
+        return new SinkStats(
+            enabled,
+            error is null ? SinkState.Stopped : SinkState.Error,
+            0f,
+            0,
+            0,
+            0,
+            error);
     }
 
     public EngineStats GetEngineStats()
     {
-        lock (_gate)
+        lock (_stateGate)
         {
             var active = 0;
             foreach (var config in _configs.Values)
@@ -219,95 +262,156 @@ public sealed class FanOutEngine : IDisposable
 
             return new EngineStats(
                 _running,
-                Math.Clamp(_capturePeak, 0f, 1f),
+                Math.Clamp(Volatile.Read(ref _capturePeak), 0f, 1f),
                 active,
-                _capture?.WaveFormat.SampleRate ?? 0,
-                _capture?.WaveFormat.Channels ?? 0,
+                _captureFormat?.SampleRate ?? 0,
+                _captureFormat?.Channels ?? 0,
                 0);
         }
     }
 
     public void Start(string sourceDeviceId)
     {
-        Stop();
-
-        MMDevice source;
-        try
+        lock (_lifecycleGate)
         {
-            source = _enumerator.GetDevice(sourceDeviceId);
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException("The capture source is no longer available.", ex);
-        }
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            StopCore();
 
-        var capture = new WasapiLoopbackCapture(source);
-        capture.DataAvailable += OnDataAvailable;
-        capture.RecordingStopped += OnRecordingStopped;
-
-        lock (_gate)
-        {
-            _capture = capture;
-            _scratch = new float[Math.Max(16_384, capture.WaveFormat.SampleRate * capture.WaveFormat.Channels / 4)];
-            _sourceId = sourceDeviceId;
-            _sourceDevice = source;
-            if (_muteSource)
+            MMDevice source;
+            try
             {
-                ApplySourceMuteLocked(source, true);
+                source = _enumerator.GetDevice(sourceDeviceId);
             }
-            _running = true;
-            _capturePeak = 0f;
-
-            foreach (var pair in _configs.ToArray())
+            catch (Exception ex)
             {
-                if (pair.Value.Enabled)
+                throw new InvalidOperationException("The capture source is no longer available.", ex);
+            }
+
+            WasapiLoopbackCapture capture;
+            try
+            {
+                capture = new WasapiLoopbackCapture(source);
+            }
+            catch
+            {
+                source.Dispose();
+                throw;
+            }
+
+            long sessionId;
+            WaveFormat format;
+            List<(string Id, SinkConfigSnapshot Config)> toStart = new();
+
+            lock (_stateGate)
+            {
+                sessionId = Interlocked.Increment(ref _sessionId);
+                format = capture.WaveFormat;
+                _capture = capture;
+                _captureFormat = format;
+                _sourceId = sourceDeviceId;
+                _sourceDevice = source;
+                _running = true;
+
+                foreach (var pair in _configs)
                 {
-                    StartSinkLocked(pair.Key);
+                    if (pair.Value.Enabled)
+                    {
+                        toStart.Add((pair.Key, new SinkConfigSnapshot(pair.Value.Volume, pair.Value.DelayMs, pair.Value.Muted)));
+                    }
                 }
             }
-            _feedClock.Restart();
-            _fedFrames = 0;
-            _idleFeeding = false;
-            _keepAliveCts = new CancellationTokenSource();
-            var token = _keepAliveCts.Token;
-            _keepAliveThread = new Thread(() => KeepAliveLoop(token))
+
+            capture.DataAvailable += (_, e) => OnDataAvailable(e, sessionId);
+            capture.RecordingStopped += (_, e) => OnRecordingStopped(e, sessionId);
+
+            lock (_captureGate)
+            {
+                _scratch = new float[Math.Max(16_384, format.SampleRate * format.Channels / 4)];
+                _fedFrames = 0;
+                _idleFeeding = false;
+                Volatile.Write(ref _capturePeak, 0f);
+                _feedClock.Restart();
+            }
+
+            if (Volatile.Read(ref _muteSource))
+            {
+                ApplySourceMute(source, true);
+            }
+
+            try
+            {
+                capture.StartRecording();
+            }
+            catch
+            {
+                StopCore();
+                throw;
+            }
+
+            foreach (var item in toStart)
+            {
+                StartSinkOutsideLock(item.Id, format, item.Config, sessionId);
+            }
+
+            var cts = new CancellationTokenSource();
+            var token = cts.Token;
+            var thread = new Thread(() => KeepAliveLoop(token, sessionId))
             {
                 IsBackground = true,
                 Name = "SoundShare.KeepAlive"
             };
-            _keepAliveThread.Start();
-        }
 
-        try
-        {
-            capture.StartRecording();
-        }
-        catch
-        {
-            Stop();
-            throw;
+            lock (_stateGate)
+            {
+                if (_sessionId == sessionId && _running)
+                {
+                    _keepAliveCts = cts;
+                    _keepAliveThread = thread;
+                    thread.Start();
+                    return;
+                }
+            }
+
+            cts.Dispose();
         }
     }
 
     public bool MuteSource
     {
-        get
-        {
-            lock (_gate)
-            {
-                return _muteSource;
-            }
-        }
+        get => Volatile.Read(ref _muteSource);
         set
         {
-            lock (_gate)
+            Volatile.Write(ref _muteSource, value);
+            lock (_muteGate)
             {
-                _muteSource = value;
-                if (_running && _sourceDevice is not null)
+                MMDevice? sourceDevice;
+                lock (_stateGate)
                 {
-                    ApplySourceMuteLocked(_sourceDevice, value);
+                    sourceDevice = _running ? _sourceDevice : null;
+                }
+
+                if (sourceDevice is not null)
+                {
+                    ApplySourceMuteLocked(sourceDevice, value);
                 }
             }
+        }
+    }
+
+    private void ApplySourceMute(MMDevice device, bool mute)
+    {
+        // Guarded outside _stateGate/_captureGate so COM calls never stall audio callbacks.
+        lock (_muteGate)
+        {
+            lock (_stateGate)
+            {
+                if (!ReferenceEquals(_sourceDevice, device))
+                {
+                    return;
+                }
+            }
+
+            ApplySourceMuteLocked(device, mute);
         }
     }
 
@@ -318,55 +422,59 @@ public sealed class FanOutEngine : IDisposable
             var volume = device.AudioEndpointVolume;
             if (mute)
             {
-                _sourceWasMuted = volume.Mute;
-                volume.Mute = true;
+                if (!_appliedSourceMute)
+                {
+                    _sourceWasMuted = volume.Mute;
+                    volume.Mute = true;
+                    _appliedSourceMute = true;
+                }
             }
-            else
+            else if (_appliedSourceMute)
             {
                 volume.Mute = _sourceWasMuted;
+                _appliedSourceMute = false;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Debug.WriteLine($"[FanOutEngine] ApplySourceMute({mute}) failed: {ex.Message}");
         }
     }
 
-    public void SetClickSync(bool enabled)
-    {
-        lock (_gate)
-        {
-            _clickSync = enabled;
-        }
-    }
+    public void SetClickSync(bool enabled) => _clickSync = enabled;
 
-    public bool ClickSync
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _clickSync;
-            }
-        }
-    }
+    public bool ClickSync => _clickSync;
 
     public void Stop()
     {
+        lock (_lifecycleGate)
+        {
+            StopCore();
+        }
+    }
+
+    private void StopCore()
+    {
         WasapiLoopbackCapture? capture;
         SinkPipeline[] sinks;
+        Task[] pendingDisposals;
         CancellationTokenSource? keepAliveCts;
         Thread? keepAliveThread;
         MMDevice? sourceDevice;
 
-        lock (_gate)
+        lock (_stateGate)
         {
+            Interlocked.Increment(ref _sessionId);
             capture = _capture;
             _capture = null;
+            _captureFormat = null;
             sinks = _sinks.Values.ToArray();
             _sinks.Clear();
+            pendingDisposals = _pendingDisposals.Values.ToArray();
+            _pendingDisposals.Clear();
+            _activeSinks = Array.Empty<SinkPipeline>();
             _running = false;
             _sourceId = null;
-            _capturePeak = 0f;
             _clickSync = false;
             keepAliveCts = _keepAliveCts;
             _keepAliveCts = null;
@@ -374,29 +482,29 @@ public sealed class FanOutEngine : IDisposable
             _keepAliveThread = null;
             sourceDevice = _sourceDevice;
             _sourceDevice = null;
-            if (sourceDevice is not null)
-            {
-                ApplySourceMuteLocked(sourceDevice, false);
-            }
         }
+
+        Volatile.Write(ref _capturePeak, 0f);
 
         if (keepAliveCts is not null)
         {
             keepAliveCts.Cancel();
-            keepAliveThread?.Join(500);
+            if (keepAliveThread is not null && keepAliveThread != Thread.CurrentThread)
+            {
+                keepAliveThread.Join(500);
+            }
             keepAliveCts.Dispose();
         }
 
         if (capture is not null)
         {
-            capture.DataAvailable -= OnDataAvailable;
-            capture.RecordingStopped -= OnRecordingStopped;
             try
             {
                 capture.StopRecording();
             }
-            catch
+            catch (Exception ex)
             {
+                Debug.WriteLine($"[FanOutEngine] capture stop failed: {ex.Message}");
             }
             capture.Dispose();
         }
@@ -406,38 +514,69 @@ public sealed class FanOutEngine : IDisposable
             sink.Dispose();
         }
 
-        sourceDevice?.Dispose();
+        if (pendingDisposals.Length > 0)
+        {
+            try
+            {
+                Task.WaitAll(pendingDisposals, 1000);
+            }
+            catch (AggregateException)
+            {
+            }
+        }
+
+        lock (_muteGate)
+        {
+            if (sourceDevice is not null)
+            {
+                ApplySourceMuteLocked(sourceDevice, false);
+                sourceDevice.Dispose();
+            }
+        }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         Stop();
         _watcher.Dispose();
         _enumerator.Dispose();
     }
 
-    private void OnDataAvailable(object? sender, WaveInEventArgs e)
+    private void OnDataAvailable(WaveInEventArgs e, long sessionId)
     {
-        lock (_gate)
+        WaveFormat? format;
+        SinkPipeline[] sinks;
+
+        lock (_stateGate)
         {
-            if (!_running || _capture is null)
+            if (!_running || _sessionId != sessionId || _captureFormat is null)
             {
                 return;
             }
 
-            if (_clickSync)
+            format = _captureFormat;
+            sinks = _activeSinks;
+        }
+
+        if (_clickSync || e.BytesRecorded <= 0)
+        {
+            return;
+        }
+
+        lock (_captureGate)
+        {
+            if (Interlocked.Read(ref _sessionId) != sessionId)
             {
                 return;
             }
 
-            var format = _capture.WaveFormat;
-            var needed = format.Channels * (e.BytesRecorded / (format.Channels * Math.Max(1, format.BitsPerSample / 8)) + 64);
+            var bytesPerSample = Math.Max(1, format.BitsPerSample / 8);
+            var needed = format.Channels * (e.BytesRecorded / (format.Channels * bytesPerSample) + 64);
             if (_scratch.Length < needed)
             {
                 _scratch = new float[Math.Max(needed, _scratch.Length * 2)];
@@ -452,33 +591,67 @@ public sealed class FanOutEngine : IDisposable
             var peak = 0f;
             for (var i = 0; i < samples; i++)
             {
-                var magnitude = Math.Abs(_scratch[i]);
+                var sample = _scratch[i];
+                if (!float.IsFinite(sample))
+                {
+                    _scratch[i] = 0f;
+                    continue;
+                }
+
+                var magnitude = MathF.Abs(sample);
                 if (magnitude > peak)
                 {
                     peak = magnitude;
                 }
             }
 
-            _capturePeak = Math.Max(peak, _capturePeak * 0.8f);
+            var previousPeak = Volatile.Read(ref _capturePeak);
+            Volatile.Write(ref _capturePeak, Math.Max(peak, previousPeak * 0.8f));
             _idleFeeding = false;
             _fedFrames += samples / format.Channels;
 
-            foreach (var sink in _sinks.Values)
+            foreach (var sink in sinks)
             {
                 sink.Push(_scratch, samples);
             }
         }
     }
 
-    private void OnRecordingStopped(object? sender, StoppedEventArgs e)
+    private void OnRecordingStopped(StoppedEventArgs e, long sessionId)
     {
         if (e.Exception is null)
         {
             return;
         }
 
-        Stop();
-        Stopped?.Invoke(this, EventArgs.Empty);
+        // Never dispose capture synchronously from its own RecordingStopped callback thread.
+        _ = Task.Run(() =>
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            var stoppedCurrent = false;
+            lock (_lifecycleGate)
+            {
+                lock (_stateGate)
+                {
+                    if (!_running || _sessionId != sessionId)
+                    {
+                        return;
+                    }
+                }
+
+                StopCore();
+                stoppedCurrent = true;
+            }
+
+            if (stoppedCurrent)
+            {
+                Stopped?.Invoke(this, EventArgs.Empty);
+            }
+        });
     }
 
     private void FillClick(float[] buffer, int frames, int channels, int rate)
@@ -506,23 +679,39 @@ public sealed class FanOutEngine : IDisposable
             }
         }
 
-        _capturePeak *= 0.8f;
+        var prev = Volatile.Read(ref _capturePeak);
+        Volatile.Write(ref _capturePeak, prev * 0.8f);
     }
 
-    private void KeepAliveLoop(CancellationToken token)
+    private void KeepAliveLoop(CancellationToken token, long sessionId)
     {
         while (!token.IsCancellationRequested)
         {
-            Thread.Sleep(KeepAliveIntervalMs);
-
-            lock (_gate)
+            if (token.WaitHandle.WaitOne(KeepAliveIntervalMs))
             {
-                if (!_running || _capture is null)
+                break;
+            }
+
+            WaveFormat? format;
+            SinkPipeline[] sinks;
+            lock (_stateGate)
+            {
+                if (!_running || _sessionId != sessionId || _captureFormat is null)
                 {
                     continue;
                 }
 
-                var format = _capture.WaveFormat;
+                format = _captureFormat;
+                sinks = _activeSinks;
+            }
+
+            lock (_captureGate)
+            {
+                if (Interlocked.Read(ref _sessionId) != sessionId)
+                {
+                    continue;
+                }
+
                 var rate = format.SampleRate;
                 var channels = format.Channels;
                 var expected = (long)(_feedClock.Elapsed.TotalSeconds * rate);
@@ -562,12 +751,13 @@ public sealed class FanOutEngine : IDisposable
                     }
 
                     Array.Clear(_scratch, 0, samples);
-                    _capturePeak *= 0.6f;
+                    var prev = Volatile.Read(ref _capturePeak);
+                    Volatile.Write(ref _capturePeak, prev * 0.6f);
                 }
 
                 _fedFrames += frames;
 
-                foreach (var sink in _sinks.Values)
+                foreach (var sink in sinks)
                 {
                     sink.Push(_scratch, samples);
                 }
@@ -575,37 +765,125 @@ public sealed class FanOutEngine : IDisposable
         }
     }
 
-    private void StartSinkLocked(string deviceId)
+    private void StartSinkOutsideLock(string deviceId, WaveFormat format, SinkConfigSnapshot config, long sessionId)
     {
-        if (_sinks.ContainsKey(deviceId) || _capture is null)
+        Task? previousDisposal;
+        lock (_stateGate)
         {
-            return;
+            _pendingDisposals.TryGetValue(deviceId, out previousDisposal);
         }
 
+        if (previousDisposal is not null && !previousDisposal.IsCompleted)
+        {
+            try
+            {
+                previousDisposal.Wait(1000);
+            }
+            catch (AggregateException)
+            {
+            }
+        }
+
+        MMDevice? device = null;
+        SinkPipeline? sink = null;
         try
         {
-            var device = _enumerator.GetDevice(deviceId);
-            var sink = new SinkPipeline(device, _capture.WaveFormat);
-            var config = Config(deviceId);
+            device = _enumerator.GetDevice(deviceId);
+            sink = new SinkPipeline(device, format);
+            device = null; // Ownership transferred to SinkPipeline.
             sink.SetVolume(config.Volume);
             sink.SetMuted(config.Muted);
             sink.SetDelayMs(config.DelayMs);
             sink.Start();
-            _sinks[deviceId] = sink;
-            _errors.Remove(deviceId);
+
+            bool attached;
+            SinkConfigSnapshot? latest = null;
+            lock (_stateGate)
+            {
+                var currentConfig = Config(deviceId);
+                if (_running && _sessionId == sessionId && currentConfig.Enabled && !_sinks.ContainsKey(deviceId))
+                {
+                    latest = new SinkConfigSnapshot(currentConfig.Volume, currentConfig.DelayMs, currentConfig.Muted);
+                    _sinks[deviceId] = sink;
+                    _activeSinks = _sinks.Values.ToArray();
+                    _errors.Remove(deviceId);
+                    attached = true;
+                }
+                else
+                {
+                    attached = false;
+                }
+            }
+
+            if (attached && latest is not null)
+            {
+                sink.SetVolume(latest.Value.Volume);
+                sink.SetMuted(latest.Value.Muted);
+                sink.SetDelayMs(latest.Value.DelayMs);
+            }
+            else
+            {
+                sink.Dispose();
+            }
         }
         catch (Exception ex)
         {
-            _errors[deviceId] = ex.Message;
+            sink?.Dispose();
+            device?.Dispose();
+            lock (_stateGate)
+            {
+                if (_sessionId == sessionId)
+                {
+                    _errors[deviceId] = ex.Message;
+                }
+            }
         }
     }
 
-    private void StopSinkLocked(string deviceId)
+    private void ScheduleSinkDisposalLocked(string deviceId, SinkPipeline sink)
+    {
+        _pendingDisposals.TryGetValue(deviceId, out var prior);
+        Task? disposalTask = null;
+        disposalTask = Task.Run(() =>
+        {
+            if (prior is not null)
+            {
+                try
+                {
+                    prior.Wait(1000);
+                }
+                catch (AggregateException)
+                {
+                }
+            }
+
+            try
+            {
+                sink.Dispose();
+            }
+            finally
+            {
+                lock (_stateGate)
+                {
+                    if (_pendingDisposals.TryGetValue(deviceId, out var current) && ReferenceEquals(current, disposalTask))
+                    {
+                        _pendingDisposals.Remove(deviceId);
+                    }
+                }
+            }
+        });
+        _pendingDisposals[deviceId] = disposalTask;
+    }
+
+    private SinkPipeline? RemoveSinkLocked(string deviceId)
     {
         if (_sinks.Remove(deviceId, out var sink))
         {
-            sink.Dispose();
+            _activeSinks = _sinks.Values.ToArray();
+            return sink;
         }
+
+        return null;
     }
 
     private SinkConfig Config(string deviceId)

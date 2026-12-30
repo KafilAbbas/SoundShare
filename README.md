@@ -233,5 +233,3 @@ Dev switches on the app: `--demo` arms every output muted and starts, `--screens
 ## Credits & license
 
 SoundShare is MIT-licensed (see `LICENSE`). Audio I/O is built on [NAudio](https://github.com/naudio/NAudio) (MIT). The virtual audio endpoint derives from [Scream](https://github.com/duncanthrax/scream) by Tom Kistner, licensed MS-PL — see `driver/SCREAM-LICENSE.txt`; the upstream kernel miniport is kept intact and only rebranded. Architectural inspiration: [WaveSync](https://github.com/Indal-Singh/WaveSync), [MultiAudioOutput](https://github.com/VivxKumar07/MultiAudioOutput), [AudioMesh](https://github.com/issacjohn/AudioMesh), [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter).
-#   S o u n d S h a r e  
- 

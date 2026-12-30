@@ -9,10 +9,20 @@ $upstreamDir = if ($Upstream) { $Upstream } else { Join-Path $root "driver\upstr
 $buildDir = Join-Path $root "driver\build\SoundShareAudio"
 $repoUrl = "https://github.com/duncanthrax/scream"
 
+$upstreamCommit = "d789743c248b11d1df7e5ecc546b1bc60b90cd91"
+
 if (-not (Test-Path -LiteralPath (Join-Path $upstreamDir "Scream\Scream.inf"))) {
-    Write-Host "Fetching upstream driver sources from $repoUrl ..."
+    Write-Host "Fetching upstream driver sources from $repoUrl (pinned $upstreamCommit) ..."
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $upstreamDir) | Out-Null
-    git clone --depth 1 $repoUrl $upstreamDir
+    New-Item -ItemType Directory -Force -Path $upstreamDir | Out-Null
+    git -C $upstreamDir init | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "git init failed (exit $LASTEXITCODE)" }
+    git -C $upstreamDir remote add origin $repoUrl
+    if ($LASTEXITCODE -ne 0) { throw "git remote add failed (exit $LASTEXITCODE)" }
+    git -C $upstreamDir fetch --depth 1 origin $upstreamCommit
+    if ($LASTEXITCODE -ne 0) { throw "git fetch failed (exit $LASTEXITCODE)" }
+    git -C $upstreamDir checkout --detach FETCH_HEAD
+    if ($LASTEXITCODE -ne 0) { throw "git checkout failed (exit $LASTEXITCODE)" }
 } else {
     Write-Host "Using cached upstream sources at $upstreamDir"
 }

@@ -7,3 +7,4 @@ driver/build/
 .vs/
 publish/
 *.log
+.agents

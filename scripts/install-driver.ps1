@@ -55,16 +55,21 @@ if (-not $SkipSigning) {
         Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1
     if (-not $signtool) { throw "signtool.exe not found (install the Windows SDK)." }
 
+    $certCommonName = $CertSubject -replace '^CN=', ''
+
     Write-Host "Signing SoundShareAudio.sys"
-    & $signtool.FullName sign /v /fd SHA256 /s My /n "SoundShare Dev" $sys
+    & $signtool.FullName sign /v /fd SHA256 /s My /n $certCommonName $sys
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed for SoundShareAudio.sys (exit $LASTEXITCODE)" }
 
     $inf2cat = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter inf2cat.exe |
         Where-Object { $_.FullName -match "\\x86\\" } | Select-Object -First 1
     if ($inf2cat) {
         Write-Host "Generating and signing catalog"
         & $inf2cat.FullName /driver:$dir /os:10_X64
+        if ($LASTEXITCODE -ne 0) { throw "inf2cat failed (exit $LASTEXITCODE)" }
         if (Test-Path -LiteralPath $cat) {
-            & $signtool.FullName sign /v /fd SHA256 /s My /n "SoundShare Dev" $cat
+            & $signtool.FullName sign /v /fd SHA256 /s My /n $certCommonName $cat
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for soundshare.cat (exit $LASTEXITCODE)" }
         }
     }
 }
@@ -72,10 +77,12 @@ if (-not $SkipSigning) {
 if ($EnableTestSigning) {
     Write-Host "Enabling test signing (reboot required before the driver can load)"
     bcdedit /set testsigning on | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "bcdedit /set testsigning on failed (exit $LASTEXITCODE)" }
 }
 
 Write-Host "Installing driver package"
 pnputil /add-driver $inf /install
+if ($LASTEXITCODE -ne 0) { throw "pnputil /add-driver failed (exit $LASTEXITCODE)" }
 
 $devcon = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1

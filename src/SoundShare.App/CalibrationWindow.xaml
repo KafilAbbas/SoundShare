@@ -44,7 +44,8 @@
                 </StackPanel>
 
                 <Button Style="{StaticResource CloseButton}" Content="✕" HorizontalAlignment="Right"
-                        VerticalAlignment="Center" Margin="0,0,12,0" Click="OnCloseClick" />
+                        VerticalAlignment="Center" Margin="0,0,12,0" Click="OnCloseClick"
+                        AutomationProperties.Name="Close auto-tune window" />
             </Grid>
 
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="24,4,18,0">
@@ -56,6 +57,7 @@
                         <TextBlock Text="Manual per-output microphones" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
                         <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding IsManual, Mode=TwoWay}"
                                       HorizontalAlignment="Right" VerticalAlignment="Center"
+                                      AutomationProperties.Name="Manual per-output microphones"
                                       ToolTip="Measure one output at a time, each with its own microphone" />
                     </Grid>
 
@@ -65,7 +67,8 @@
                         <ComboBox Style="{StaticResource PickerCombo}" Margin="0,8,0,0" Height="46"
                                   ItemsSource="{Binding Inputs}"
                                   SelectedItem="{Binding SelectedInput, Mode=TwoWay}"
-                                  ItemTemplate="{StaticResource InputItemTemplate}" />
+                                  ItemTemplate="{StaticResource InputItemTemplate}"
+                                  AutomationProperties.Name="Calibration microphone" />
                     </StackPanel>
 
                     <TextBlock Text="OUTPUTS" Style="{StaticResource Eyebrow}" Margin="0,18,0,0" />
@@ -105,10 +108,12 @@
                                             <ComboBox Style="{StaticResource PickerCombo}" Height="38"
                                                       ItemsSource="{Binding MicOptions}"
                                                       SelectedItem="{Binding SelectedMic, Mode=TwoWay}"
-                                                      ItemTemplate="{StaticResource InputItemTemplate}" />
+                                                      ItemTemplate="{StaticResource InputItemTemplate}"
+                                                      AutomationProperties.Name="Microphone for output" />
 
                                             <Button Grid.Column="1" Style="{StaticResource SmallButton}" Content="Measure"
-                                                    Command="{Binding MeasureCommand}" Height="34" Margin="8,0,0,0" />
+                                                    Command="{Binding MeasureCommand}" Height="34" Margin="8,0,0,0"
+                                                    AutomationProperties.Name="Measure output latency" />
                                         </Grid>
                                     </StackPanel>
                                 </Border>

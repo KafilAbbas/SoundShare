@@ -16,7 +16,7 @@ public static class AudioDeviceCatalog
 
         try
         {
-            var defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            using var defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
             defaultId = defaultDevice.ID;
         }
         catch
@@ -59,7 +59,8 @@ public static class AudioDeviceCatalog
 
         try
         {
-            defaultId = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia).ID;
+            using var defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+            defaultId = defaultDevice.ID;
         }
         catch
         {
@@ -108,7 +109,7 @@ public static class AudioDeviceCatalog
         return null;
     }
 
-    private static string CoreName(string name)
+    internal static string CoreName(string name)
     {
         var open = name.IndexOf('(');
         var close = name.LastIndexOf(')');
@@ -134,7 +135,7 @@ public static class AudioDeviceCatalog
         return string.Empty;
     }
 
-    private static AudioEndpointKind Classify(string id, string name, string enumeratorName)
+    internal static AudioEndpointKind Classify(string id, string name, string enumeratorName)
     {
         var upperId = id.ToUpperInvariant();
         var upperEnumerator = enumeratorName.ToUpperInvariant();

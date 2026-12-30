@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -42,8 +43,9 @@ public sealed class AppSettings
                 return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Options) ?? new AppSettings();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Debug.WriteLine($"[AppSettings] Load failed: {ex.Message}");
         }
 
         return new AppSettings();
@@ -51,13 +53,31 @@ public sealed class AppSettings
 
     public void Save()
     {
+        string? tempPath = null;
         try
         {
             Directory.CreateDirectory(Folder);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
+            tempPath = Path.Combine(Folder, $"settings.{Environment.ProcessId}.tmp");
+            File.WriteAllText(tempPath, JsonSerializer.Serialize(this, Options));
+            File.Move(tempPath, FilePath, overwrite: true);
+            tempPath = null;
         }
-        catch
+        catch (Exception ex)
         {
+            Debug.WriteLine($"[AppSettings] Save failed: {ex.Message}");
+        }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch
+                {
+                }
+            }
         }
     }
 }

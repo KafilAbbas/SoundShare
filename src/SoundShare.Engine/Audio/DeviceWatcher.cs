@@ -5,8 +5,11 @@ namespace SoundShare.Engine.Audio;
 
 internal sealed class DeviceWatcher : IMMNotificationClient, IDisposable
 {
+    private const int DebounceMs = 250;
+
     private readonly MMDeviceEnumerator _enumerator;
-    private DateTime _lastRaised = DateTime.MinValue;
+    private readonly object _gate = new();
+    private Timer? _debounceTimer;
     private bool _disposed;
 
     public DeviceWatcher(MMDeviceEnumerator enumerator)
@@ -17,17 +20,17 @@ internal sealed class DeviceWatcher : IMMNotificationClient, IDisposable
 
     public event EventHandler? Changed;
 
-    public void OnDeviceStateChanged(string deviceId, DeviceState newState) => Raise();
+    public void OnDeviceStateChanged(string deviceId, DeviceState newState) => ScheduleRaise();
 
-    public void OnDeviceAdded(string pwstrDeviceId) => Raise();
+    public void OnDeviceAdded(string pwstrDeviceId) => ScheduleRaise();
 
-    public void OnDeviceRemoved(string deviceId) => Raise();
+    public void OnDeviceRemoved(string deviceId) => ScheduleRaise();
 
     public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
     {
         if (flow == DataFlow.Render)
         {
-            Raise();
+            ScheduleRaise();
         }
     }
 
@@ -35,37 +38,66 @@ internal sealed class DeviceWatcher : IMMNotificationClient, IDisposable
     {
     }
 
-    private void Raise()
+    private void ScheduleRaise()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_debounceTimer is null)
+            {
+                _debounceTimer = new Timer(OnTimerFired, null, DebounceMs, Timeout.Infinite);
+            }
+            else
+            {
+                _debounceTimer.Change(DebounceMs, Timeout.Infinite);
+            }
+        }
+    }
+
+    private void OnTimerFired(object? state)
+    {
+        EventHandler? handler;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            handler = Changed;
         }
 
-        var now = DateTime.UtcNow;
-        if ((now - _lastRaised).TotalMilliseconds < 250)
-        {
-            return;
-        }
-
-        _lastRaised = now;
-        Changed?.Invoke(this, EventArgs.Empty);
+        handler?.Invoke(this, EventArgs.Empty);
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        Timer? timer;
+        lock (_gate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            timer = _debounceTimer;
+            _debounceTimer = null;
         }
 
-        _disposed = true;
+        timer?.Dispose();
+
         try
         {
             _enumerator.UnregisterEndpointNotificationCallback(this);
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine($"[DeviceWatcher] unregister failed: {ex.Message}");
         }
     }
 }
