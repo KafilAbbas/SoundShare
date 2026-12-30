@@ -43,6 +43,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _hasDriver;
     private readonly RelayCommand _virtualActionCommand;
     private readonly RelayCommand _autoTuneCommand;
+    private readonly RelayCommand _openSpatialStudioCommand;
     private readonly RelayCommand _selectFlatCommand;
     private readonly RelayCommand _selectMusicCommand;
     private readonly RelayCommand _selectMovieCommand;
@@ -80,6 +81,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _refreshCommand = new RelayCommand(ReloadDevices);
         _virtualActionCommand = new RelayCommand(HandleVirtualAction);
         _autoTuneCommand = new RelayCommand(OpenAutoTune);
+        _openSpatialStudioCommand = new RelayCommand(OpenSpatialStudio);
         _selectFlatCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Flat));
         _selectMusicCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Music));
         _selectMovieCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Movie));
@@ -122,6 +124,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand VirtualActionCommand => _virtualActionCommand;
 
     public RelayCommand AutoTuneCommand => _autoTuneCommand;
+
+    public RelayCommand OpenSpatialStudioCommand => _openSpatialStudioCommand;
 
     public RelayCommand SelectFlatCommand => _selectFlatCommand;
 
@@ -906,6 +910,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             ToggleStart();
         }
+    }
+
+    private void OpenSpatialStudio()
+    {
+        var window = new SpatialSandboxWindow
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        window.ShowDialog();
     }
 
     private void HandleVirtualAction()

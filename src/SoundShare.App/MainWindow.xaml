@@ -518,6 +518,15 @@
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Button Style="{StaticResource GhostButton}" Command="{Binding OpenSpatialStudioCommand}" Margin="0,0,6,0"
+                                        ToolTip="Open the 3D Audio Object Studio (Open ADM panner &amp; audition sandbox)"
+                                        AutomationProperties.Name="Open 3D Spatial Object Studio">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="◈" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{StaticResource AccentBrush2}" />
+                                        <TextBlock Text="3D Studio" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
                                 <ToggleButton Style="{StaticResource ChipToggle}" Content="Click sync" Margin="0,0,10,0" VerticalAlignment="Center"
                                               IsChecked="{Binding ClickSync, Mode=TwoWay}" IsEnabled="{Binding CanClickSync}"
                                               ToolTip="Replace the audio with a 2 Hz click on every output so you can align them by ear" />
