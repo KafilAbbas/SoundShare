@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
 
 namespace SoundShare.Engine.Audio;
@@ -32,6 +33,7 @@ public sealed class FanOutEngine : IDisposable
 
     private volatile SinkPipeline[] _activeSinks = Array.Empty<SinkPipeline>();
     private volatile DeviceSnapshot _deviceSnapshot;
+    private volatile DspSettings _dspSettings = DspSettings.Default;
 
     private WasapiLoopbackCapture? _capture;
     private WaveFormat? _captureFormat;
@@ -445,6 +447,20 @@ public sealed class FanOutEngine : IDisposable
 
     public bool ClickSync => _clickSync;
 
+    public DspSettings DspSettings => _dspSettings;
+
+    public void SetDsp(DspSettings settings)
+    {
+        var clamped = settings.Clamped();
+        _dspSettings = clamped;
+
+        var sinks = _activeSinks;
+        foreach (var sink in sinks)
+        {
+            sink.SetDsp(clamped);
+        }
+    }
+
     public void Stop()
     {
         lock (_lifecycleGate)
@@ -791,6 +807,7 @@ public sealed class FanOutEngine : IDisposable
             device = _enumerator.GetDevice(deviceId);
             sink = new SinkPipeline(device, format);
             device = null; // Ownership transferred to SinkPipeline.
+            sink.SetDsp(_dspSettings);
             sink.SetVolume(config.Volume);
             sink.SetMuted(config.Muted);
             sink.SetDelayMs(config.DelayMs);
@@ -817,6 +834,7 @@ public sealed class FanOutEngine : IDisposable
 
             if (attached && latest is not null)
             {
+                sink.SetDsp(_dspSettings);
                 sink.SetVolume(latest.Value.Volume);
                 sink.SetMuted(latest.Value.Muted);
                 sink.SetDelayMs(latest.Value.DelayMs);

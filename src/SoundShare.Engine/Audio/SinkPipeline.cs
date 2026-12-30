@@ -1,5 +1,6 @@
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
 
 namespace SoundShare.Engine.Audio;
@@ -21,6 +22,8 @@ internal sealed class SinkPipeline : IDisposable
     private readonly SinkProvider _provider;
     private readonly float[] _ring;
     private readonly float[] _aaState;
+    private readonly float[] _dspFrame;
+    private readonly DspChain _dsp;
     private readonly int _frameMask;
     private readonly int _ringFrames;
     private readonly int _outChannels;
@@ -37,6 +40,7 @@ internal sealed class SinkPipeline : IDisposable
     private int _fadeRemaining;
     private float _gain = 1.0f;
     private bool _muted;
+    private bool _wasSilent;
     private float _peak;
     private long _underruns;
     private long _pushedFrames;
@@ -57,6 +61,8 @@ internal sealed class SinkPipeline : IDisposable
         _useAntiAlias = _baseRatio > 1.01;
         _aaAlpha = _useAntiAlias ? (float)Math.Clamp(1.0 / _baseRatio, 0.1, 1.0) : 1f;
         _aaState = new float[_outChannels];
+        _dspFrame = new float[_outChannels];
+        _dsp = new DspChain(_outputFormat.SampleRate, _outChannels);
 
         var maxMs = BaseDelayMs + MaxUserDelayMs + 600;
         var needed = (int)(sourceFormat.SampleRate * (maxMs / 1000.0)) + 1024;
@@ -99,6 +105,7 @@ internal sealed class SinkPipeline : IDisposable
             _peak = 0;
             _fadeRemaining = FadeFrames;
             Array.Clear(_aaState, 0, _aaState.Length);
+            _dsp.Reset();
             AppendSilence(_targetFrames);
         }
 
@@ -255,17 +262,17 @@ internal sealed class SinkPipeline : IDisposable
                     _fadeRemaining--;
                 }
 
-                for (var channel = 0; channel < _outChannels; channel++)
+                if (!muted && gain > 0f)
                 {
-                    float value;
-                    if (!muted && gain > 0f)
+                    _wasSilent = false;
+                    for (var channel = 0; channel < _outChannels; channel++)
                     {
                         var p0 = RingSample(baseFrame - 1, channel);
                         var p1 = RingSample(baseFrame, channel);
                         var p2 = RingSample(baseFrame + 1, channel);
                         var p3 = RingSample(baseFrame + 2, channel);
 
-                        value = CatmullRom(p0, p1, p2, p3, frac);
+                        var value = CatmullRom(p0, p1, p2, p3, frac);
                         if (_useAntiAlias)
                         {
                             var state = _aaState[channel] + _aaAlpha * (value - _aaState[channel]);
@@ -273,7 +280,20 @@ internal sealed class SinkPipeline : IDisposable
                             value = state;
                         }
 
-                        value *= gain * fadeGain;
+                        if (!float.IsFinite(value))
+                        {
+                            value = 0f;
+                            _aaState[channel] = 0f;
+                        }
+
+                        _dspFrame[channel] = value;
+                    }
+
+                    _dsp.ProcessFrame(_dspFrame);
+
+                    for (var channel = 0; channel < _outChannels; channel++)
+                    {
+                        var value = _dspFrame[channel] * gain * fadeGain;
                         if (gain > 1f)
                         {
                             value = MathF.Tanh(value);
@@ -282,22 +302,29 @@ internal sealed class SinkPipeline : IDisposable
                         if (!float.IsFinite(value))
                         {
                             value = 0f;
-                            _aaState[channel] = 0f;
                         }
-                    }
-                    else
-                    {
-                        value = 0f;
-                        _aaState[channel] = 0f;
-                    }
 
-                    var magnitude = MathF.Abs(value);
-                    if (magnitude > blockPeak)
-                    {
-                        blockPeak = magnitude;
-                    }
+                        var magnitude = MathF.Abs(value);
+                        if (magnitude > blockPeak)
+                        {
+                            blockPeak = magnitude;
+                        }
 
-                    PcmConvert.WriteSample(buffer, frameOffset + channel * bytesPerSample, _outputFormat, value);
+                        PcmConvert.WriteSample(buffer, frameOffset + channel * bytesPerSample, _outputFormat, value);
+                    }
+                }
+                else
+                {
+                    if (!_wasSilent)
+                    {
+                        Array.Clear(_aaState, 0, _aaState.Length);
+                        _dsp.Reset();
+                        _wasSilent = true;
+                    }
+                    for (var channel = 0; channel < _outChannels; channel++)
+                    {
+                        PcmConvert.WriteSample(buffer, frameOffset + channel * bytesPerSample, _outputFormat, 0f);
+                    }
                 }
 
                 _readFrame += step;
@@ -341,6 +368,8 @@ internal sealed class SinkPipeline : IDisposable
             _gain = Math.Clamp(volume, 0f, 1.5f);
         }
     }
+
+    public void SetDsp(DspSettings settings) => _dsp.SetSettings(settings);
 
     public void SetMuted(bool muted)
     {

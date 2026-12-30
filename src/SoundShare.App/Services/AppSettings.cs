@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SoundShare.Engine.Dsp;
 
 namespace SoundShare.App.Services;
 
@@ -11,6 +12,49 @@ public sealed class DeviceSetting
     public double Volume { get; set; } = 1.0;
     public int DelayMs { get; set; }
     public bool Muted { get; set; }
+}
+
+public sealed class DspProfileSettings
+{
+    public bool Enabled { get; set; } = true;
+    public string Profile { get; set; } = nameof(AudioProfile.Flat);
+    public double BassDb { get; set; }
+    public double DialogueDb { get; set; }
+    public double TrebleDb { get; set; }
+    public double StereoWidth { get; set; } = 1.0;
+    public bool NightMode { get; set; }
+
+    public DspSettings ToDspSettings()
+    {
+        if (!Enum.TryParse<AudioProfile>(Profile, ignoreCase: true, out var profile))
+        {
+            profile = AudioProfile.Flat;
+        }
+
+        return new DspSettings(
+            Enabled,
+            profile,
+            (float)BassDb,
+            (float)DialogueDb,
+            (float)TrebleDb,
+            (float)StereoWidth,
+            NightMode).Clamped();
+    }
+
+    public static DspProfileSettings FromDspSettings(DspSettings settings)
+    {
+        var clamped = settings.Clamped();
+        return new DspProfileSettings
+        {
+            Enabled = clamped.Enabled,
+            Profile = clamped.Profile.ToString(),
+            BassDb = clamped.BassDb,
+            DialogueDb = clamped.DialogueDb,
+            TrebleDb = clamped.TrebleDb,
+            StereoWidth = clamped.StereoWidth,
+            NightMode = clamped.NightMode
+        };
+    }
 }
 
 public sealed class AppSettings
@@ -26,6 +70,8 @@ public sealed class AppSettings
     public bool FollowDefault { get; set; }
 
     public bool MuteSource { get; set; }
+
+    public DspProfileSettings Dsp { get; set; } = new();
 
     public Dictionary<string, DeviceSetting> Devices { get; set; } = new();
 

@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using SoundShare.App.Infrastructure;
 using SoundShare.App.Services;
 using SoundShare.Engine.Audio;
+using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
 
 namespace SoundShare.App.ViewModels;
@@ -41,6 +42,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _hasDriver;
     private readonly RelayCommand _virtualActionCommand;
     private readonly RelayCommand _autoTuneCommand;
+    private readonly RelayCommand _selectFlatCommand;
+    private readonly RelayCommand _selectMusicCommand;
+    private readonly RelayCommand _selectMovieCommand;
+    private readonly RelayCommand _selectGameCommand;
+    private readonly RelayCommand _selectVoiceNightCommand;
+
+    private bool _dspEnabled = true;
+    private AudioProfile _selectedProfile = AudioProfile.Flat;
+    private double _bassDb;
+    private double _dialogueDb;
+    private double _trebleDb;
+    private double _stereoWidth = 1.0;
+    private bool _nightMode;
+    private bool _applyingProfile;
 
     public MainViewModel()
     {
@@ -52,10 +67,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _refreshCommand = new RelayCommand(ReloadDevices);
         _virtualActionCommand = new RelayCommand(HandleVirtualAction);
         _autoTuneCommand = new RelayCommand(OpenAutoTune);
+        _selectFlatCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Flat));
+        _selectMusicCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Music));
+        _selectMovieCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Movie));
+        _selectGameCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Game));
+        _selectVoiceNightCommand = new RelayCommand(() => ApplyProfile(AudioProfile.VoiceNight));
         _followDefault = _settings.FollowDefault;
         _muteSource = _settings.MuteSource;
         _engine.MuteSource = _muteSource;
 
+        LoadDspSettings();
         ApplySavedSettings();
         ReloadDevices();
 
@@ -78,6 +99,170 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand VirtualActionCommand => _virtualActionCommand;
 
     public RelayCommand AutoTuneCommand => _autoTuneCommand;
+
+    public RelayCommand SelectFlatCommand => _selectFlatCommand;
+
+    public RelayCommand SelectMusicCommand => _selectMusicCommand;
+
+    public RelayCommand SelectMovieCommand => _selectMovieCommand;
+
+    public RelayCommand SelectGameCommand => _selectGameCommand;
+
+    public RelayCommand SelectVoiceNightCommand => _selectVoiceNightCommand;
+
+    public bool DspEnabled
+    {
+        get => _dspEnabled;
+        set
+        {
+            if (!Set(ref _dspEnabled, value))
+            {
+                return;
+            }
+
+            PushDspSettings();
+        }
+    }
+
+    public AudioProfile SelectedProfile
+    {
+        get => _selectedProfile;
+        private set
+        {
+            if (!Set(ref _selectedProfile, value))
+            {
+                return;
+            }
+
+            RaiseProfileFlags();
+        }
+    }
+
+    public bool IsFlatProfile => _selectedProfile == AudioProfile.Flat;
+
+    public bool IsMusicProfile => _selectedProfile == AudioProfile.Music;
+
+    public bool IsMovieProfile => _selectedProfile == AudioProfile.Movie;
+
+    public bool IsGameProfile => _selectedProfile == AudioProfile.Game;
+
+    public bool IsVoiceNightProfile => _selectedProfile == AudioProfile.VoiceNight;
+
+    public bool IsCustomProfile => _selectedProfile == AudioProfile.Custom;
+
+    public double BassDb
+    {
+        get => _bassDb;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value * 2.0) / 2.0, DspSettings.MinToneDb, DspSettings.MaxToneDb);
+            if (!Set(ref _bassDb, clamped))
+            {
+                return;
+            }
+
+            Raise(nameof(BassText));
+            if (!_applyingProfile)
+            {
+                SelectedProfile = AudioProfile.Custom;
+                PushDspSettings();
+            }
+        }
+    }
+
+    public double DialogueDb
+    {
+        get => _dialogueDb;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value * 2.0) / 2.0, DspSettings.MinDialogueDb, DspSettings.MaxDialogueDb);
+            if (!Set(ref _dialogueDb, clamped))
+            {
+                return;
+            }
+
+            Raise(nameof(DialogueText));
+            if (!_applyingProfile)
+            {
+                SelectedProfile = AudioProfile.Custom;
+                PushDspSettings();
+            }
+        }
+    }
+
+    public double TrebleDb
+    {
+        get => _trebleDb;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value * 2.0) / 2.0, DspSettings.MinToneDb, DspSettings.MaxToneDb);
+            if (!Set(ref _trebleDb, clamped))
+            {
+                return;
+            }
+
+            Raise(nameof(TrebleText));
+            if (!_applyingProfile)
+            {
+                SelectedProfile = AudioProfile.Custom;
+                PushDspSettings();
+            }
+        }
+    }
+
+    public double StereoWidth
+    {
+        get => _stereoWidth;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value * 20.0) / 20.0, DspSettings.MinStereoWidth, DspSettings.MaxStereoWidth);
+            if (!Set(ref _stereoWidth, clamped))
+            {
+                return;
+            }
+
+            Raise(nameof(StereoWidthText));
+            if (!_applyingProfile)
+            {
+                SelectedProfile = AudioProfile.Custom;
+                PushDspSettings();
+            }
+        }
+    }
+
+    public bool NightMode
+    {
+        get => _nightMode;
+        set
+        {
+            if (!Set(ref _nightMode, value))
+            {
+                return;
+            }
+
+            if (!_applyingProfile)
+            {
+                SelectedProfile = AudioProfile.Custom;
+                PushDspSettings();
+            }
+        }
+    }
+
+    public string BassText => FormatDb(_bassDb);
+
+    public string DialogueText => FormatDb(_dialogueDb);
+
+    public string TrebleText => FormatDb(_trebleDb);
+
+    public string StereoWidthText => $"{_stereoWidth * 100:0}%";
+
+    public string ProfileBadgeText => !_dspEnabled
+        ? "BYPASSED"
+        : _selectedProfile switch
+        {
+            AudioProfile.VoiceNight => "NIGHT",
+            _ => _selectedProfile.ToString().ToUpperInvariant()
+        };
 
     public bool FollowDefault
     {
@@ -746,9 +931,97 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         _settings.FollowDefault = _followDefault;
         _settings.MuteSource = _muteSource;
+        _settings.Dsp = DspProfileSettings.FromDspSettings(CurrentDspSettings());
 
         _settings.Save();
         _settingsDirty = false;
         _lastSave = DateTime.UtcNow;
     }
+
+    private void LoadDspSettings()
+    {
+        var saved = (_settings.Dsp ?? new DspProfileSettings()).ToDspSettings();
+        _applyingProfile = true;
+        try
+        {
+            _dspEnabled = saved.Enabled;
+            _selectedProfile = saved.Profile;
+            _bassDb = saved.BassDb;
+            _dialogueDb = saved.DialogueDb;
+            _trebleDb = saved.TrebleDb;
+            _stereoWidth = saved.StereoWidth;
+            _nightMode = saved.NightMode;
+        }
+        finally
+        {
+            _applyingProfile = false;
+        }
+
+        _engine.SetDsp(saved);
+        Raise(nameof(DspEnabled));
+        Raise(nameof(SelectedProfile));
+        Raise(nameof(BassDb));
+        Raise(nameof(BassText));
+        Raise(nameof(DialogueDb));
+        Raise(nameof(DialogueText));
+        Raise(nameof(TrebleDb));
+        Raise(nameof(TrebleText));
+        Raise(nameof(StereoWidth));
+        Raise(nameof(StereoWidthText));
+        Raise(nameof(NightMode));
+        RaiseProfileFlags();
+    }
+
+    private void ApplyProfile(AudioProfile profile)
+    {
+        var preset = DspSettings.ForProfile(profile, _dspEnabled);
+        _applyingProfile = true;
+        try
+        {
+            SelectedProfile = preset.Profile;
+            BassDb = preset.BassDb;
+            DialogueDb = preset.DialogueDb;
+            TrebleDb = preset.TrebleDb;
+            StereoWidth = preset.StereoWidth;
+            NightMode = preset.NightMode;
+        }
+        finally
+        {
+            _applyingProfile = false;
+        }
+
+        RaiseProfileFlags();
+        PushDspSettings();
+    }
+
+    private DspSettings CurrentDspSettings() => new(
+        _dspEnabled,
+        _selectedProfile,
+        (float)_bassDb,
+        (float)_dialogueDb,
+        (float)_trebleDb,
+        (float)_stereoWidth,
+        _nightMode);
+
+    private void PushDspSettings()
+    {
+        var settings = CurrentDspSettings().Clamped();
+        _engine.SetDsp(settings);
+        Raise(nameof(ProfileBadgeText));
+        MarkDirty();
+    }
+
+    private void RaiseProfileFlags()
+    {
+        Raise(nameof(IsFlatProfile));
+        Raise(nameof(IsMusicProfile));
+        Raise(nameof(IsMovieProfile));
+        Raise(nameof(IsGameProfile));
+        Raise(nameof(IsVoiceNightProfile));
+        Raise(nameof(IsCustomProfile));
+        Raise(nameof(ProfileBadgeText));
+    }
+
+    private static string FormatDb(double value) =>
+        Math.Abs(value) < 0.05 ? "0 dB" : $"{value:+0.0;-0.0;0.0} dB";
 }
