@@ -2,6 +2,7 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
+using SoundShare.Engine.Spatial;
 
 namespace SoundShare.Engine.Audio;
 
@@ -24,6 +25,8 @@ internal sealed class SinkPipeline : IDisposable
     private readonly float[] _aaState;
     private readonly float[] _dspFrame;
     private readonly DspChain _dsp;
+    private readonly BinauralRenderer _spatial;
+    private volatile bool _bypassProcessing;
     private readonly int _frameMask;
     private readonly int _ringFrames;
     private readonly int _outChannels;
@@ -63,6 +66,7 @@ internal sealed class SinkPipeline : IDisposable
         _aaState = new float[_outChannels];
         _dspFrame = new float[_outChannels];
         _dsp = new DspChain(_outputFormat.SampleRate, _outChannels);
+        _spatial = new BinauralRenderer(_outputFormat.SampleRate);
 
         var maxMs = BaseDelayMs + MaxUserDelayMs + 600;
         var needed = (int)(sourceFormat.SampleRate * (maxMs / 1000.0)) + 1024;
@@ -106,6 +110,7 @@ internal sealed class SinkPipeline : IDisposable
             _fadeRemaining = FadeFrames;
             Array.Clear(_aaState, 0, _aaState.Length);
             _dsp.Reset();
+            _spatial.Reset();
             AppendSilence(_targetFrames);
         }
 
@@ -242,6 +247,9 @@ internal sealed class SinkPipeline : IDisposable
 
             var step = _ratio;
             var bytesPerSample = _outputFormat.BitsPerSample / 8;
+            var bypassFx = _bypassProcessing;
+            var dspSettings = bypassFx ? DspSettings.Default : _dsp.SyncBlock();
+            var spatialSettings = bypassFx ? SpatialSettings.Default : _spatial.SyncBlock();
 
             while (produced < frames)
             {
@@ -289,7 +297,18 @@ internal sealed class SinkPipeline : IDisposable
                         _dspFrame[channel] = value;
                     }
 
-                    _dsp.ProcessFrame(_dspFrame);
+                    if (!bypassFx)
+                    {
+                        _dsp.ProcessFrame(_dspFrame, dspSettings);
+                        if (_outChannels >= 2)
+                        {
+                            var sl = _dspFrame[0];
+                            var sr = _dspFrame[1];
+                            _spatial.ProcessStereoFrame(ref sl, ref sr, spatialSettings);
+                            _dspFrame[0] = sl;
+                            _dspFrame[1] = sr;
+                        }
+                    }
 
                     for (var channel = 0; channel < _outChannels; channel++)
                     {
@@ -319,6 +338,7 @@ internal sealed class SinkPipeline : IDisposable
                     {
                         Array.Clear(_aaState, 0, _aaState.Length);
                         _dsp.Reset();
+                        _spatial.Reset();
                         _wasSilent = true;
                     }
                     for (var channel = 0; channel < _outChannels; channel++)
@@ -370,6 +390,10 @@ internal sealed class SinkPipeline : IDisposable
     }
 
     public void SetDsp(DspSettings settings) => _dsp.SetSettings(settings);
+
+    public void SetSpatial(SpatialSettings settings) => _spatial.SetSettings(settings);
+
+    public void SetBypassProcessing(bool bypass) => _bypassProcessing = bypass;
 
     public void SetMuted(bool muted)
     {

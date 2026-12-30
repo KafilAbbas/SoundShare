@@ -9,6 +9,7 @@ using SoundShare.App.Services;
 using SoundShare.Engine.Audio;
 using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
+using SoundShare.Engine.Spatial;
 
 namespace SoundShare.App.ViewModels;
 
@@ -47,6 +48,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _selectMovieCommand;
     private readonly RelayCommand _selectGameCommand;
     private readonly RelayCommand _selectVoiceNightCommand;
+    private readonly RelayCommand _selectStereoRoomCommand;
+    private readonly RelayCommand _selectVirtual51Command;
+    private readonly RelayCommand _selectVirtual71Command;
+    private readonly RelayCommand _selectVirtual714Command;
 
     private bool _dspEnabled = true;
     private AudioProfile _selectedProfile = AudioProfile.Flat;
@@ -56,6 +61,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private double _stereoWidth = 1.0;
     private bool _nightMode;
     private bool _applyingProfile;
+    private bool _spatialEnabled;
+    private SpatialMode _selectedSpatialMode = SpatialMode.Virtual714;
+    private double _roomSize = 0.35;
 
     public MainViewModel()
     {
@@ -72,11 +80,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _selectMovieCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Movie));
         _selectGameCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Game));
         _selectVoiceNightCommand = new RelayCommand(() => ApplyProfile(AudioProfile.VoiceNight));
+        _selectStereoRoomCommand = new RelayCommand(() => ApplySpatialMode(SpatialMode.StereoRoom));
+        _selectVirtual51Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual51));
+        _selectVirtual71Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual71));
+        _selectVirtual714Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual714));
         _followDefault = _settings.FollowDefault;
         _muteSource = _settings.MuteSource;
         _engine.MuteSource = _muteSource;
 
         LoadDspSettings();
+        LoadSpatialSettings();
         ApplySavedSettings();
         ReloadDevices();
 
@@ -109,6 +122,88 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand SelectGameCommand => _selectGameCommand;
 
     public RelayCommand SelectVoiceNightCommand => _selectVoiceNightCommand;
+
+    public RelayCommand SelectStereoRoomCommand => _selectStereoRoomCommand;
+
+    public RelayCommand SelectVirtual51Command => _selectVirtual51Command;
+
+    public RelayCommand SelectVirtual71Command => _selectVirtual71Command;
+
+    public RelayCommand SelectVirtual714Command => _selectVirtual714Command;
+
+    public bool SpatialEnabled
+    {
+        get => _spatialEnabled;
+        set
+        {
+            if (!Set(ref _spatialEnabled, value))
+            {
+                return;
+            }
+
+            PushSpatialSettings();
+        }
+    }
+
+    public SpatialMode SelectedSpatialMode
+    {
+        get => _selectedSpatialMode;
+        private set
+        {
+            if (!Set(ref _selectedSpatialMode, value))
+            {
+                return;
+            }
+
+            RaiseSpatialFlags();
+        }
+    }
+
+    public bool IsStereoRoomMode => _selectedSpatialMode == SpatialMode.StereoRoom;
+
+    public bool IsVirtual51Mode => _selectedSpatialMode == SpatialMode.Virtual51;
+
+    public bool IsVirtual71Mode => _selectedSpatialMode == SpatialMode.Virtual71;
+
+    public bool IsVirtual714Mode => _selectedSpatialMode == SpatialMode.Virtual714;
+
+    public double RoomSize
+    {
+        get => _roomSize;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value * 20.0) / 20.0, SpatialSettings.MinRoomSize, SpatialSettings.MaxRoomSize);
+            if (!Set(ref _roomSize, clamped))
+            {
+                return;
+            }
+
+            Raise(nameof(RoomSizeText));
+            PushSpatialSettings();
+        }
+    }
+
+    public string RoomSizeText => $"{_roomSize * 100:0}%";
+
+    public string SpatialBadgeText => !_spatialEnabled
+        ? "OFF"
+        : _selectedSpatialMode switch
+        {
+            SpatialMode.StereoRoom => "2.0 ROOM",
+            SpatialMode.Virtual51 => "5.1",
+            SpatialMode.Virtual71 => "7.1",
+            SpatialMode.Virtual714 => "7.1.4",
+            _ => "OFF"
+        };
+
+    public string SpatialSummaryText => _selectedSpatialMode switch
+    {
+        SpatialMode.StereoRoom => "2 virtual speakers with room externalization.",
+        SpatialMode.Virtual51 => "5 virtual speakers (front + center + surrounds).",
+        SpatialMode.Virtual71 => "7 virtual speakers (front + side + rear surrounds).",
+        SpatialMode.Virtual714 => "11 virtual speakers (7.1 ear level + 4 overhead heights).",
+        _ => "Binaural spatializer disabled."
+    };
 
     public bool DspEnabled
     {
@@ -932,6 +1027,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _settings.FollowDefault = _followDefault;
         _settings.MuteSource = _muteSource;
         _settings.Dsp = DspProfileSettings.FromDspSettings(CurrentDspSettings());
+        _settings.Spatial = SpatialProfileSettings.FromSpatialSettings(CurrentSpatialSettings());
 
         _settings.Save();
         _settingsDirty = false;
@@ -1024,4 +1120,47 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private static string FormatDb(double value) =>
         Math.Abs(value) < 0.05 ? "0 dB" : $"{value:+0.0;-0.0;0.0} dB";
+
+    private void LoadSpatialSettings()
+    {
+        var saved = (_settings.Spatial ?? new SpatialProfileSettings()).ToSpatialSettings();
+        _spatialEnabled = saved.Enabled;
+        _selectedSpatialMode = saved.Mode == SpatialMode.Off ? SpatialMode.Virtual714 : saved.Mode;
+        _roomSize = saved.RoomSize;
+
+        _engine.SetSpatial(saved);
+        Raise(nameof(SpatialEnabled));
+        Raise(nameof(SelectedSpatialMode));
+        Raise(nameof(RoomSize));
+        Raise(nameof(RoomSizeText));
+        RaiseSpatialFlags();
+    }
+
+    private void ApplySpatialMode(SpatialMode mode)
+    {
+        SelectedSpatialMode = mode;
+        RaiseSpatialFlags();
+        PushSpatialSettings();
+    }
+
+    private SpatialSettings CurrentSpatialSettings() =>
+        new(_spatialEnabled, _selectedSpatialMode, (float)_roomSize);
+
+    private void PushSpatialSettings()
+    {
+        var settings = CurrentSpatialSettings().Clamped();
+        _engine.SetSpatial(settings);
+        RaiseSpatialFlags();
+        MarkDirty();
+    }
+
+    private void RaiseSpatialFlags()
+    {
+        Raise(nameof(IsStereoRoomMode));
+        Raise(nameof(IsVirtual51Mode));
+        Raise(nameof(IsVirtual71Mode));
+        Raise(nameof(IsVirtual714Mode));
+        Raise(nameof(SpatialBadgeText));
+        Raise(nameof(SpatialSummaryText));
+    }
 }

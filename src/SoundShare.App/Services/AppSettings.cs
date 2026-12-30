@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SoundShare.Engine.Dsp;
+using SoundShare.Engine.Spatial;
 
 namespace SoundShare.App.Services;
 
@@ -26,7 +27,7 @@ public sealed class DspProfileSettings
 
     public DspSettings ToDspSettings()
     {
-        if (!Enum.TryParse<AudioProfile>(Profile, ignoreCase: true, out var profile))
+        if (!Enum.TryParse<AudioProfile>(Profile, ignoreCase: true, out var profile) || !Enum.IsDefined(profile))
         {
             profile = AudioProfile.Flat;
         }
@@ -57,6 +58,34 @@ public sealed class DspProfileSettings
     }
 }
 
+public sealed class SpatialProfileSettings
+{
+    public bool Enabled { get; set; }
+    public string Mode { get; set; } = nameof(SpatialMode.Virtual714);
+    public double RoomSize { get; set; } = 0.35;
+
+    public SpatialSettings ToSpatialSettings()
+    {
+        if (!Enum.TryParse<SpatialMode>(Mode, ignoreCase: true, out var mode) || !Enum.IsDefined(mode))
+        {
+            mode = SpatialMode.Virtual714;
+        }
+
+        return new SpatialSettings(Enabled, mode, (float)RoomSize).Clamped();
+    }
+
+    public static SpatialProfileSettings FromSpatialSettings(SpatialSettings settings)
+    {
+        var clamped = settings.Clamped();
+        return new SpatialProfileSettings
+        {
+            Enabled = clamped.Enabled,
+            Mode = clamped.Mode.ToString(),
+            RoomSize = clamped.RoomSize
+        };
+    }
+}
+
 public sealed class AppSettings
 {
     private static readonly JsonSerializerOptions Options = new()
@@ -72,6 +101,8 @@ public sealed class AppSettings
     public bool MuteSource { get; set; }
 
     public DspProfileSettings Dsp { get; set; } = new();
+
+    public SpatialProfileSettings Spatial { get; set; } = new();
 
     public Dictionary<string, DeviceSetting> Devices { get; set; } = new();
 

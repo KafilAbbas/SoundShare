@@ -2,7 +2,8 @@ namespace SoundShare.Engine.Dsp;
 
 /// <summary>
 /// Allocation-free per-output DSP chain supporting live profile/EQ switching,
-/// Mid/Side stereo widening, Night Mode dynamics leveling, and a C1-smooth safety limiter.
+/// Mid/Side stereo widening, Night Mode dynamics leveling, click-free transition ramping,
+/// and a C1-smooth safety limiter.
 /// </summary>
 public sealed class DspChain
 {
@@ -13,6 +14,7 @@ public sealed class DspChain
     private const double DialogueQ = 1.1;
     private const float LimiterKnee = 0.95f;
     private const float LimiterHeadroom = 0.05f;
+    private const int TransitionFadeFrames = 64;
 
     private readonly int _sampleRate;
     private readonly int _channels;
@@ -23,6 +25,7 @@ public sealed class DspChain
 
     private DspSettings _pendingSettings = DspSettings.Default;
     private DspSettings? _appliedSettings;
+    private int _fadeRemaining;
 
     public DspChain(int sampleRate, int channels)
     {
@@ -38,8 +41,8 @@ public sealed class DspChain
 
     public void SetSettings(DspSettings settings)
     {
-        var clamped = settings.Clamped();
-        Volatile.Write(ref _pendingSettings, clamped);
+        ArgumentNullException.ThrowIfNull(settings);
+        Volatile.Write(ref _pendingSettings, settings.Clamped());
     }
 
     public void Reset()
@@ -48,40 +51,64 @@ public sealed class DspChain
         _dialogue.Reset();
         _treble.Reset();
         _dynamics.Reset();
+        _fadeRemaining = 0;
     }
 
-    public void ProcessFrame(Span<float> frame)
+    /// <summary>
+    /// Syncs pending settings once per audio block instead of per frame.
+    /// </summary>
+    public DspSettings SyncBlock()
     {
-        var settings = SyncSettings();
+        var pending = Volatile.Read(ref _pendingSettings);
+        if (ReferenceEquals(pending, _appliedSettings))
+        {
+            return pending;
+        }
+
+        var previous = _appliedSettings;
+        _appliedSettings = pending;
+
+        if (pending.IsTransparent)
+        {
+            _bass.Configure(BiquadKind.Bypass, _sampleRate, BassHz, ShelfSlope);
+            _dialogue.Configure(BiquadKind.Bypass, _sampleRate, DialogueHz, DialogueQ);
+            _treble.Configure(BiquadKind.Bypass, _sampleRate, TrebleHz, ShelfSlope);
+            _dynamics.Reset();
+            if (previous is not null && !previous.IsTransparent)
+            {
+                _fadeRemaining = TransitionFadeFrames;
+            }
+            return pending;
+        }
+
+        _bass.Configure(BiquadKind.LowShelf, _sampleRate, BassHz, ShelfSlope, pending.BassDb);
+        _dialogue.Configure(BiquadKind.Peaking, _sampleRate, DialogueHz, DialogueQ, pending.DialogueDb);
+        _treble.Configure(BiquadKind.HighShelf, _sampleRate, TrebleHz, ShelfSlope, pending.TrebleDb);
+
+        if (previous is not null && previous.NightMode && !pending.NightMode)
+        {
+            _dynamics.Reset();
+        }
+
+        if (previous is not null)
+        {
+            _fadeRemaining = TransitionFadeFrames;
+        }
+
+        return pending;
+    }
+
+    public void ProcessFrame(Span<float> frame) =>
+        ProcessFrame(frame, SyncBlock());
+
+    public void ProcessFrame(Span<float> frame, DspSettings settings)
+    {
         if (settings.IsTransparent)
         {
             return;
         }
 
-        var count = Math.Min(frame.Length, _channels);
-        for (var ch = 0; ch < count; ch++)
-        {
-            var s = frame[ch];
-            s = _bass.Process(s, ch);
-            s = _dialogue.Process(s, ch);
-            s = _treble.Process(s, ch);
-            frame[ch] = s;
-        }
-
-        if (count >= 2)
-        {
-            StereoProcessor.ProcessFrame(frame[..count], settings.StereoWidth);
-        }
-
-        if (settings.NightMode)
-        {
-            _dynamics.ProcessFrame(frame[..count]);
-        }
-
-        for (var ch = 0; ch < count; ch++)
-        {
-            frame[ch] = SoftLimit(frame[ch]);
-        }
+        ProcessFrameCore(frame, settings);
     }
 
     public void ProcessInterleaved(float[] buffer, int frames)
@@ -102,7 +129,7 @@ public sealed class DspChain
             return;
         }
 
-        var settings = SyncSettings();
+        var settings = SyncBlock();
         if (settings.IsTransparent)
         {
             return;
@@ -110,30 +137,7 @@ public sealed class DspChain
 
         for (var frame = 0; frame < frames; frame++)
         {
-            var slice = buffer.AsSpan(frame * _channels, _channels);
-            for (var ch = 0; ch < _channels; ch++)
-            {
-                var s = slice[ch];
-                s = _bass.Process(s, ch);
-                s = _dialogue.Process(s, ch);
-                s = _treble.Process(s, ch);
-                slice[ch] = s;
-            }
-
-            if (_channels >= 2)
-            {
-                StereoProcessor.ProcessFrame(slice, settings.StereoWidth);
-            }
-
-            if (settings.NightMode)
-            {
-                _dynamics.ProcessFrame(slice);
-            }
-
-            for (var ch = 0; ch < _channels; ch++)
-            {
-                slice[ch] = SoftLimit(slice[ch]);
-            }
+            ProcessFrameCore(buffer.AsSpan(frame * _channels, _channels), settings);
         }
     }
 
@@ -155,35 +159,38 @@ public sealed class DspChain
         return sample < 0f ? -limited : limited;
     }
 
-    private DspSettings SyncSettings()
+    private void ProcessFrameCore(Span<float> frame, DspSettings settings)
     {
-        var pending = Volatile.Read(ref _pendingSettings);
-        if (ReferenceEquals(pending, _appliedSettings))
+        var count = Math.Min(frame.Length, _channels);
+        for (var ch = 0; ch < count; ch++)
         {
-            return pending;
+            var s = frame[ch];
+            s = _bass.Process(s, ch);
+            s = _dialogue.Process(s, ch);
+            s = _treble.Process(s, ch);
+            frame[ch] = s;
         }
 
-        var previous = _appliedSettings;
-        _appliedSettings = pending;
-
-        if (pending.IsTransparent)
+        if (count >= 2)
         {
-            _bass.Configure(BiquadKind.Bypass, _sampleRate, BassHz, ShelfSlope);
-            _dialogue.Configure(BiquadKind.Bypass, _sampleRate, DialogueHz, DialogueQ);
-            _treble.Configure(BiquadKind.Bypass, _sampleRate, TrebleHz, ShelfSlope);
-            _dynamics.Reset();
-            return pending;
+            StereoProcessor.ProcessFrame(frame[..count], settings.StereoWidth);
         }
 
-        _bass.Configure(BiquadKind.LowShelf, _sampleRate, BassHz, ShelfSlope, pending.BassDb);
-        _dialogue.Configure(BiquadKind.Peaking, _sampleRate, DialogueHz, DialogueQ, pending.DialogueDb);
-        _treble.Configure(BiquadKind.HighShelf, _sampleRate, TrebleHz, ShelfSlope, pending.TrebleDb);
-
-        if (previous is not null && previous.NightMode && !pending.NightMode)
+        if (settings.NightMode)
         {
-            _dynamics.Reset();
+            _dynamics.ProcessFrame(frame[..count]);
         }
 
-        return pending;
+        var fade = 1f;
+        if (_fadeRemaining > 0)
+        {
+            fade = (TransitionFadeFrames - _fadeRemaining) / (float)TransitionFadeFrames;
+            _fadeRemaining--;
+        }
+
+        for (var ch = 0; ch < count; ch++)
+        {
+            frame[ch] = SoftLimit(frame[ch] * fade);
+        }
     }
 }

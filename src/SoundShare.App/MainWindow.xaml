@@ -360,6 +360,63 @@
 
                                 <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
 
+                                <Grid Margin="0,18,0,0">
+                                    <TextBlock Text="3D HEADPHONE STAGE" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Border Background="#12FFFFFF" CornerRadius="6" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SpatialBadgeText}" FontSize="9.5" FontWeight="Bold"
+                                                       Foreground="{StaticResource AccentBrush2}" />
+                                        </Border>
+                                        <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding SpatialEnabled, Mode=TwoWay}"
+                                                      AutomationProperties.Name="Enable 3D headphone binaural spatializer"
+                                                      ToolTip="Virtualize surround and overhead height speakers on stereo headphones" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Background="#0AFFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1"
+                                        CornerRadius="12" Margin="0,10,0,0" Padding="8,6">
+                                    <controls:SpatialStageView Height="124" Mode="{Binding SelectedSpatialMode}"
+                                                               IsSpatialEnabled="{Binding SpatialEnabled}"
+                                                               RoomSize="{Binding RoomSize}"
+                                                               AutomationProperties.Name="Virtual 3D speaker layout radar" />
+                                </Border>
+
+                                <UniformGrid Columns="4" Margin="-3,10,-3,0">
+                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="2.0" Margin="3"
+                                                 IsChecked="{Binding IsStereoRoomMode, Mode=OneWay}" Command="{Binding SelectStereoRoomCommand}"
+                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Stereo room mode" />
+                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="5.1" Margin="3"
+                                                 IsChecked="{Binding IsVirtual51Mode, Mode=OneWay}" Command="{Binding SelectVirtual51Command}"
+                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Virtual 5.1 surround mode" />
+                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="7.1" Margin="3"
+                                                 IsChecked="{Binding IsVirtual71Mode, Mode=OneWay}" Command="{Binding SelectVirtual71Command}"
+                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Virtual 7.1 surround mode" />
+                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="7.1.4" Margin="3"
+                                                 IsChecked="{Binding IsVirtual714Mode, Mode=OneWay}" Command="{Binding SelectVirtual714Command}"
+                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Virtual 7.1.4 overhead height mode" />
+                                </UniformGrid>
+
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="48" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Room" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                    <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="1"
+                                            SmallChange="0.05" LargeChange="0.15" Margin="6,0" VerticalAlignment="Center"
+                                            Value="{Binding RoomSize, Mode=TwoWay}" IsEnabled="{Binding SpatialEnabled}"
+                                            AutomationProperties.Name="Virtual room size"
+                                            ToolTip="Early-reflection room size for externalizing sound outside your head" />
+                                    <TextBlock Grid.Column="2" Text="{Binding RoomSizeText}" FontSize="11" Foreground="{StaticResource AccentBrush2}"
+                                               VerticalAlignment="Center" TextAlignment="Right" />
+                                </Grid>
+
+                                <TextBlock Text="{Binding SpatialSummaryText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
+                                           TextWrapping="Wrap" Margin="2,6,2,0" LineHeight="15" />
+
+                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
+
                                 <TextBlock Text="TELEMETRY" Style="{StaticResource Eyebrow}" Margin="0,18,0,0" />
 
                                 <UniformGrid Columns="2" Margin="-6,8,-6,0">

@@ -3,6 +3,7 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
+using SoundShare.Engine.Spatial;
 
 namespace SoundShare.Engine.Audio;
 
@@ -34,6 +35,7 @@ public sealed class FanOutEngine : IDisposable
     private volatile SinkPipeline[] _activeSinks = Array.Empty<SinkPipeline>();
     private volatile DeviceSnapshot _deviceSnapshot;
     private volatile DspSettings _dspSettings = DspSettings.Default;
+    private volatile SpatialSettings _spatialSettings = SpatialSettings.Default;
 
     private WasapiLoopbackCapture? _capture;
     private WaveFormat? _captureFormat;
@@ -443,7 +445,15 @@ public sealed class FanOutEngine : IDisposable
         }
     }
 
-    public void SetClickSync(bool enabled) => _clickSync = enabled;
+    public void SetClickSync(bool enabled)
+    {
+        _clickSync = enabled;
+        var sinks = _activeSinks;
+        foreach (var sink in sinks)
+        {
+            sink.SetBypassProcessing(enabled);
+        }
+    }
 
     public bool ClickSync => _clickSync;
 
@@ -451,6 +461,7 @@ public sealed class FanOutEngine : IDisposable
 
     public void SetDsp(DspSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(settings);
         var clamped = settings.Clamped();
         _dspSettings = clamped;
 
@@ -458,6 +469,21 @@ public sealed class FanOutEngine : IDisposable
         foreach (var sink in sinks)
         {
             sink.SetDsp(clamped);
+        }
+    }
+
+    public SpatialSettings SpatialSettings => _spatialSettings;
+
+    public void SetSpatial(SpatialSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var clamped = settings.Clamped();
+        _spatialSettings = clamped;
+
+        var sinks = _activeSinks;
+        foreach (var sink in sinks)
+        {
+            sink.SetSpatial(clamped);
         }
     }
 
@@ -808,6 +834,8 @@ public sealed class FanOutEngine : IDisposable
             sink = new SinkPipeline(device, format);
             device = null; // Ownership transferred to SinkPipeline.
             sink.SetDsp(_dspSettings);
+            sink.SetSpatial(_spatialSettings);
+            sink.SetBypassProcessing(_clickSync);
             sink.SetVolume(config.Volume);
             sink.SetMuted(config.Muted);
             sink.SetDelayMs(config.DelayMs);
@@ -835,6 +863,8 @@ public sealed class FanOutEngine : IDisposable
             if (attached && latest is not null)
             {
                 sink.SetDsp(_dspSettings);
+                sink.SetSpatial(_spatialSettings);
+                sink.SetBypassProcessing(_clickSync);
                 sink.SetVolume(latest.Value.Volume);
                 sink.SetMuted(latest.Value.Muted);
                 sink.SetDelayMs(latest.Value.DelayMs);
