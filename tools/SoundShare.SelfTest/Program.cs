@@ -22,6 +22,54 @@ for (var i = 0; i < args.Length - 1; i++)
 using var engine = new FanOutEngine();
 engine.RefreshDevices();
 
+if (args.Contains("--boost-test", StringComparer.OrdinalIgnoreCase))
+{
+    var sourceDevice = engine.Devices.FirstOrDefault(d => d.Id == engine.DefaultDeviceId) ?? engine.Devices.FirstOrDefault();
+    var sinkDevice = engine.Devices.FirstOrDefault(d => d.Id != sourceDevice?.Id);
+    if (sourceDevice is null || sinkDevice is null)
+    {
+        Console.WriteLine("FAIL: need at least two render devices");
+        return 1;
+    }
+
+    using var boostEnumerator = new MMDeviceEnumerator();
+    using var boostSource = boostEnumerator.GetDevice(sourceDevice.Id);
+    using var boostSink = boostEnumerator.GetDevice(sinkDevice.Id);
+
+    var tone = new SignalGenerator(boostSource.AudioClient.MixFormat.SampleRate, 2)
+    {
+        Frequency = 440,
+        Gain = 0.5,
+        Type = SignalGeneratorType.Sin
+    };
+
+    boostSource.AudioEndpointVolume.Mute = true;
+    boostSink.AudioEndpointVolume.Mute = true;
+
+    var boostPump = new WasapiOut(boostSource, AudioClientShareMode.Shared, false, 60);
+    boostPump.Init(tone.Take(TimeSpan.FromSeconds(4)).ToWaveProvider());
+    boostPump.Play();
+
+    engine.Start(sourceDevice.Id);
+    engine.SetSinkEnabled(sinkDevice.Id, true);
+    engine.SetSinkVolume(sinkDevice.Id, 1.5f);
+    Thread.Sleep(2500);
+
+    var stats = engine.GetSinkStats(sinkDevice.Id);
+    var endpoint = boostSink.AudioEndpointVolume.MasterVolumeLevelScalar;
+
+    engine.Stop();
+    boostPump.Stop();
+    boostPump.Dispose();
+    boostSource.AudioEndpointVolume.Mute = false;
+    boostSink.AudioEndpointVolume.Mute = false;
+
+    var ok = stats.Peak > 0.6f && Math.Abs(endpoint - 1.0) < 0.03;
+    Console.WriteLine($"sinkPeak={stats.Peak:0.000} endpoint={endpoint:0.00} (expected peak ~0.75, endpoint 1.00)");
+    Console.WriteLine(ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 if (args.Contains("--volume-map", StringComparer.OrdinalIgnoreCase))
 {
     var sourceDevice = engine.Devices.FirstOrDefault(d => d.Id == engine.DefaultDeviceId) ?? engine.Devices.FirstOrDefault();
