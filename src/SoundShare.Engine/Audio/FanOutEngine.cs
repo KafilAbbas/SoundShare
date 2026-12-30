@@ -9,7 +9,7 @@ public sealed class FanOutEngine : IDisposable
     private sealed class SinkConfig
     {
         public bool Enabled;
-        public float Volume = 0.85f;
+        public float Volume = 1.0f;
         public int DelayMs;
         public bool Muted;
     }
@@ -32,6 +32,10 @@ public sealed class FanOutEngine : IDisposable
     private readonly System.Diagnostics.Stopwatch _feedClock = new();
     private long _fedFrames;
     private bool _idleFeeding;
+    private bool _clickSync;
+    private MMDevice? _sourceDevice;
+    private bool _sourceWasMuted;
+    private bool _muteSource;
 
     private const int KeepAliveIntervalMs = 10;
     private const int IdleThresholdMs = 35;
@@ -246,6 +250,11 @@ public sealed class FanOutEngine : IDisposable
             _capture = capture;
             _scratch = new float[Math.Max(16_384, capture.WaveFormat.SampleRate * capture.WaveFormat.Channels / 4)];
             _sourceId = sourceDeviceId;
+            _sourceDevice = source;
+            if (_muteSource)
+            {
+                ApplySourceMuteLocked(source, true);
+            }
             _running = true;
             _capturePeak = 0f;
 
@@ -280,12 +289,74 @@ public sealed class FanOutEngine : IDisposable
         }
     }
 
+    public bool MuteSource
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _muteSource;
+            }
+        }
+        set
+        {
+            lock (_gate)
+            {
+                _muteSource = value;
+                if (_running && _sourceDevice is not null)
+                {
+                    ApplySourceMuteLocked(_sourceDevice, value);
+                }
+            }
+        }
+    }
+
+    private void ApplySourceMuteLocked(MMDevice device, bool mute)
+    {
+        try
+        {
+            var volume = device.AudioEndpointVolume;
+            if (mute)
+            {
+                _sourceWasMuted = volume.Mute;
+                volume.Mute = true;
+            }
+            else
+            {
+                volume.Mute = _sourceWasMuted;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public void SetClickSync(bool enabled)
+    {
+        lock (_gate)
+        {
+            _clickSync = enabled;
+        }
+    }
+
+    public bool ClickSync
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _clickSync;
+            }
+        }
+    }
+
     public void Stop()
     {
         WasapiLoopbackCapture? capture;
         SinkPipeline[] sinks;
         CancellationTokenSource? keepAliveCts;
         Thread? keepAliveThread;
+        MMDevice? sourceDevice;
 
         lock (_gate)
         {
@@ -296,10 +367,17 @@ public sealed class FanOutEngine : IDisposable
             _running = false;
             _sourceId = null;
             _capturePeak = 0f;
+            _clickSync = false;
             keepAliveCts = _keepAliveCts;
             _keepAliveCts = null;
             keepAliveThread = _keepAliveThread;
             _keepAliveThread = null;
+            sourceDevice = _sourceDevice;
+            _sourceDevice = null;
+            if (sourceDevice is not null)
+            {
+                ApplySourceMuteLocked(sourceDevice, false);
+            }
         }
 
         if (keepAliveCts is not null)
@@ -327,6 +405,8 @@ public sealed class FanOutEngine : IDisposable
         {
             sink.Dispose();
         }
+
+        sourceDevice?.Dispose();
     }
 
     public void Dispose()
@@ -347,6 +427,11 @@ public sealed class FanOutEngine : IDisposable
         lock (_gate)
         {
             if (!_running || _capture is null)
+            {
+                return;
+            }
+
+            if (_clickSync)
             {
                 return;
             }
@@ -396,6 +481,34 @@ public sealed class FanOutEngine : IDisposable
         Stopped?.Invoke(this, EventArgs.Empty);
     }
 
+    private void FillClick(float[] buffer, int frames, int channels, int rate)
+    {
+        var period = Math.Max(1, rate / 2);
+        var clickLength = Math.Max(1, rate / 100);
+
+        for (var i = 0; i < frames; i++)
+        {
+            var index = _fedFrames + i;
+            var phase = index % period;
+            var value = 0f;
+
+            if (phase < clickLength)
+            {
+                var t = phase / (double)rate;
+                var envelope = 1.0 - phase / (double)clickLength;
+                value = (float)(Math.Sin(2 * Math.PI * 1000 * t) * envelope * envelope * 0.55);
+            }
+
+            var offset = i * channels;
+            for (var channel = 0; channel < channels; channel++)
+            {
+                buffer[offset + channel] = value;
+            }
+        }
+
+        _capturePeak *= 0.8f;
+    }
+
     private void KeepAliveLoop(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
@@ -414,32 +527,44 @@ public sealed class FanOutEngine : IDisposable
                 var channels = format.Channels;
                 var expected = (long)(_feedClock.Elapsed.TotalSeconds * rate);
                 var deficit = expected - _fedFrames;
-                var deficitMs = deficit * 1000.0 / rate;
-
-                if (deficitMs >= IdleThresholdMs)
-                {
-                    _idleFeeding = true;
-                }
-
-                if (!_idleFeeding || deficit <= 0)
+                if (deficit <= 0)
                 {
                     continue;
                 }
 
                 var frames = (int)Math.Min(deficit, rate / 10);
-                var samples = frames * channels;
                 if (frames <= 0)
                 {
                     continue;
                 }
 
+                var samples = frames * channels;
                 if (_scratch.Length < samples)
                 {
                     _scratch = new float[Math.Max(samples, _scratch.Length * 2)];
                 }
 
-                Array.Clear(_scratch, 0, samples);
-                _capturePeak *= 0.6f;
+                if (_clickSync)
+                {
+                    FillClick(_scratch, frames, channels, rate);
+                }
+                else
+                {
+                    var deficitMs = deficit * 1000.0 / rate;
+                    if (deficitMs >= IdleThresholdMs)
+                    {
+                        _idleFeeding = true;
+                    }
+
+                    if (!_idleFeeding)
+                    {
+                        continue;
+                    }
+
+                    Array.Clear(_scratch, 0, samples);
+                    _capturePeak *= 0.6f;
+                }
+
                 _fedFrames += frames;
 
                 foreach (var sink in _sinks.Values)

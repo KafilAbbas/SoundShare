@@ -7,7 +7,7 @@ namespace SoundShare.App.Services;
 public sealed class DeviceSetting
 {
     public bool Enabled { get; set; }
-    public double Volume { get; set; } = 0.85;
+    public double Volume { get; set; } = 1.0;
     public int DelayMs { get; set; }
     public bool Muted { get; set; }
 }
@@ -23,6 +23,8 @@ public sealed class AppSettings
     public string? SourceId { get; set; }
 
     public bool FollowDefault { get; set; }
+
+    public bool MuteSource { get; set; }
 
     public Dictionary<string, DeviceSetting> Devices { get; set; } = new();
 

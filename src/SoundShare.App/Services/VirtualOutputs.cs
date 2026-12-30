@@ -8,7 +8,7 @@ public static class VirtualOutputs
 
     private static readonly string[] CompatibleMarkers =
     {
-        "soundshare", "scream", "cable input", "vb-audio", "voicemeeter", "virtual audio", "fxsound", "virtual speaker"
+        "soundshare", "scream", "cable input", "vb-audio", "voicemeeter", "virtual audio", "virtual speaker"
     };
 
     public static bool IsOurs(AudioEndpointInfo device) =>

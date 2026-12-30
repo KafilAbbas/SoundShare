@@ -17,6 +17,22 @@ apps send to it is consumed by SoundShare's existing loopback capture, then copi
 output with delay + drift correction. No app-side changes are needed — the endpoint looks like any
 other speaker to Windows.
 
+## Two ways to get a virtual endpoint
+
+**Fastest (no build, no admin test-signing):** install **VB-CABLE** (or VoiceMeeter) once. It is a
+signed, ready-made virtual cable; SoundShare auto-detects `CABLE Input` in the VIRTUAL OUTPUT panel
+and its **Use & set as default** button points Windows at it. Nothing to compile.
+
+**Our own endpoint:** the Scream-derived driver in this folder, which gives a device literally named
+*SoundShare Virtual Audio*. It is the same architecture as VB-CABLE, just branded and open source —
+but it must be built with the WDK and signed (test signing or an EV certificate) before Windows will
+load it.
+
+Note: **FxSound is not a virtual sink.** It is an enhancer that always renders to a physical device,
+so it cannot be used as the "silent" endpoint. SoundShare's *Silence source while sharing* toggle
+covers that case without any driver: it mutes the capture device's own output while the loopback
+capture keeps running.
+
 ## Why there is a driver at all
 
 Windows has no user-mode API for creating an audio endpoint. Every "virtual speaker" product ships

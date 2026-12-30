@@ -50,6 +50,76 @@ public static class AudioDeviceCatalog
         return results;
     }
 
+    public static IReadOnlyList<AudioInputInfo> EnumerateCaptureDevices(out string? defaultId)
+    {
+        defaultId = null;
+        var results = new List<AudioInputInfo>();
+
+        using var enumerator = new MMDeviceEnumerator();
+
+        try
+        {
+            defaultId = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia).ID;
+        }
+        catch
+        {
+        }
+
+        foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
+        {
+            try
+            {
+                var format = device.AudioClient.MixFormat;
+                results.Add(new AudioInputInfo(
+                    device.ID,
+                    device.FriendlyName,
+                    string.Equals(device.ID, defaultId, StringComparison.OrdinalIgnoreCase),
+                    format.SampleRate,
+                    format.Channels));
+            }
+            catch
+            {
+            }
+            finally
+            {
+                device.Dispose();
+            }
+        }
+
+        return results;
+    }
+
+    public static AudioInputInfo? FindCompanionMicrophone(IReadOnlyList<AudioInputInfo> inputs, string renderDeviceName)
+    {
+        var core = CoreName(renderDeviceName);
+        if (string.IsNullOrWhiteSpace(core))
+        {
+            return null;
+        }
+
+        foreach (var input in inputs)
+        {
+            if (input.Name.Contains(core, StringComparison.OrdinalIgnoreCase))
+            {
+                return input;
+            }
+        }
+
+        return null;
+    }
+
+    private static string CoreName(string name)
+    {
+        var open = name.IndexOf('(');
+        var close = name.LastIndexOf(')');
+        if (open >= 0 && close > open)
+        {
+            return name[(open + 1)..close].Trim();
+        }
+
+        return name.Trim();
+    }
+
     private static string ReadEnumeratorName(MMDevice device)
     {
         try

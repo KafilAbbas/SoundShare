@@ -31,7 +31,9 @@ internal sealed class DeviceWatcher : IMMNotificationClient, IDisposable
         }
     }
 
-    public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) => Raise();
+    public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key)
+    {
+    }
 
     private void Raise()
     {

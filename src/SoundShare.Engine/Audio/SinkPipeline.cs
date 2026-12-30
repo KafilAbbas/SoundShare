@@ -12,6 +12,8 @@ internal sealed class SinkPipeline : IDisposable
     private const double MaxTrim = 0.01;
 
     private readonly object _sync = new();
+    private readonly MMDevice _device;
+    private float _originalEndpointVolume = -1f;
     private readonly WaveFormat _sourceFormat;
     private readonly WaveFormat _outputFormat;
     private readonly WasapiOut _output;
@@ -41,6 +43,7 @@ internal sealed class SinkPipeline : IDisposable
 
     public SinkPipeline(MMDevice device, WaveFormat sourceFormat)
     {
+        _device = device;
         _sourceFormat = sourceFormat;
         _outputFormat = device.AudioClient.MixFormat;
         _outChannels = _outputFormat.Channels;
@@ -57,6 +60,7 @@ internal sealed class SinkPipeline : IDisposable
         _output = new WasapiOut(device, AudioClientShareMode.Shared, false, OutputLatencyMs);
         _output.PlaybackStopped += OnPlaybackStopped;
 
+        CaptureEndpointVolume();
         _targetFrames = FramesForMs(BaseDelayMs);
         _output.Init(_provider);
         _state = SinkState.Streaming;
@@ -262,11 +266,48 @@ internal sealed class SinkPipeline : IDisposable
     {
         lock (_sync)
         {
-            _gain = Math.Clamp(volume, 0f, 1.5f);
-            if (_gain > 0.999f && _gain < 1.001f)
-            {
-                _gain = 1f;
-            }
+            var appVolume = Math.Clamp(volume, 0f, 1.5f);
+            _gain = appVolume <= 1f ? 1f : appVolume;
+            ApplyEndpointVolume(appVolume);
+        }
+    }
+
+    private void CaptureEndpointVolume()
+    {
+        try
+        {
+            _originalEndpointVolume = _device.AudioEndpointVolume.MasterVolumeLevelScalar;
+        }
+        catch
+        {
+            _originalEndpointVolume = -1f;
+        }
+    }
+
+    private void ApplyEndpointVolume(float appVolume)
+    {
+        try
+        {
+            _device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(appVolume, 0f, 1f);
+        }
+        catch
+        {
+        }
+    }
+
+    private void RestoreEndpointVolume()
+    {
+        if (_originalEndpointVolume < 0f)
+        {
+            return;
+        }
+
+        try
+        {
+            _device.AudioEndpointVolume.MasterVolumeLevelScalar = _originalEndpointVolume;
+        }
+        catch
+        {
         }
     }
 
@@ -338,6 +379,7 @@ internal sealed class SinkPipeline : IDisposable
         }
 
         _output.Dispose();
+        RestoreEndpointVolume();
     }
 
     private void OnPlaybackStopped(object? sender, StoppedEventArgs e)

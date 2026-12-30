@@ -61,7 +61,7 @@
                         <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="1.5"
                                 SmallChange="0.01" LargeChange="0.1" Margin="12,0" VerticalAlignment="Center"
                                 Value="{Binding Volume, Mode=TwoWay}" IsEnabled="{Binding Enabled}"
-                                ToolTip="Output volume, up to 150%" />
+                                ToolTip="Sets this device volume; above 100% adds digital boost" />
 
                         <TextBlock Grid.Column="2" Text="{Binding VolumeText}" FontSize="12"
                                    Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" TextAlignment="Right" />
@@ -77,7 +77,7 @@
                         <TextBlock Text="Delay" FontSize="11.5" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
 
                         <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="500"
-                                SmallChange="5" LargeChange="25" Margin="12,0" VerticalAlignment="Center"
+                                SmallChange="1" LargeChange="10" Margin="12,0" VerticalAlignment="Center"
                                 Value="{Binding DelayMs, Mode=TwoWay}" IsEnabled="{Binding Enabled}"
                                 ToolTip="Hold this output back in milliseconds to line it up with slower devices" />
 
@@ -226,6 +226,13 @@
                                                   ToolTip="Automatically capture whatever Windows is playing to" />
                                 </Grid>
 
+                                <Grid Margin="0,12,0,0">
+                                    <TextBlock Text="Silence source while sharing" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                    <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding MuteSource, Mode=TwoWay}"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                  ToolTip="Mutes the capture device output so you only hear the outputs below" />
+                                </Grid>
+
                                 <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
 
                                 <TextBlock Text="TELEMETRY" Style="{StaticResource Eyebrow}" Margin="0,18,0,0" />
@@ -262,7 +269,7 @@
                                 </UniformGrid>
 
                                 <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource FaintBrush}" LineHeight="15" Margin="0,16,0,4"
-                                           Text="Tip: leave the slowest headphones at 0 ms and add delay to the wired output until both line up." />
+                                           Text="Tip: delay the faster output until it lines up with the slowest one." />
                             </StackPanel>
                         </ScrollViewer>
                     </Border>
@@ -281,13 +288,27 @@
                                 </Border>
                             </StackPanel>
 
-                            <Button x:Name="RefreshButton" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                    Command="{Binding RefreshCommand}" ToolTip="Rescan audio devices">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="↻" FontSize="15" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="Refresh" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <ToggleButton Style="{StaticResource ChipToggle}" Content="Click sync" Margin="0,0,10,0" VerticalAlignment="Center"
+                                              IsChecked="{Binding ClickSync, Mode=TwoWay}" IsEnabled="{Binding CanClickSync}"
+                                              ToolTip="Replace the audio with a 2 Hz click on every output so you can align them by ear" />
+
+                                <Button Style="{StaticResource GhostButton}" Command="{Binding AutoTuneCommand}"
+                                        ToolTip="Play a test sweep through each output and set delays automatically">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="≈" FontSize="15" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="Auto-tune" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button x:Name="RefreshButton" Style="{StaticResource GhostButton}" Margin="6,0,0,0"
+                                        Command="{Binding RefreshCommand}" ToolTip="Rescan audio devices">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="↻" FontSize="15" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
                         </Grid>
 
                         <Grid Grid.Row="1">

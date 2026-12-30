@@ -17,6 +17,46 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        var tuneIndex = Array.IndexOf(e.Args, "--screenshot-tune");
+        if (tuneIndex >= 0 && tuneIndex + 1 < e.Args.Length)
+        {
+            var tunePath = e.Args[tuneIndex + 1];
+            var engine = new SoundShare.Engine.Audio.FanOutEngine();
+            var targets = new List<(string Id, string Name)>
+            {
+                ("a", "Speakers (Realtek(R) Audio)"),
+                ("b", "Headphones (Kafil's Redmi Buds 5C)")
+            };
+            var tune = new CalibrationWindow(targets, engine);
+            MainWindow = tune;
+            tune.Show();
+
+            if (e.Args.Contains("--manual", StringComparer.OrdinalIgnoreCase)
+                && tune.DataContext is ViewModels.CalibrationViewModel tuneVm)
+            {
+                tuneVm.IsManual = true;
+            }
+
+            var tuneTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1400) };
+            tuneTimer.Tick += (_, _) =>
+            {
+                tuneTimer.Stop();
+                try
+                {
+                    SaveSnapshot(tune, tunePath);
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(tunePath + ".error.txt", ex.ToString());
+                }
+                tune.Close();
+                engine.Dispose();
+                Shutdown();
+            };
+            tuneTimer.Start();
+            return;
+        }
+
         var checkIndex = Array.IndexOf(e.Args, "--check-default");
         if (checkIndex >= 0 && checkIndex + 1 < e.Args.Length)
         {

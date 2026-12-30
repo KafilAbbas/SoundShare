@@ -96,7 +96,7 @@ public sealed class DeviceViewModel : ObservableObject
         get => _delayMs;
         set
         {
-            var snapped = Math.Clamp(Math.Round(value / 5.0) * 5.0, 0.0, 500.0);
+            var snapped = Math.Clamp(Math.Round(value), 0.0, 500.0);
             if (!Set(ref _delayMs, snapped))
             {
                 return;

@@ -34,9 +34,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private string _deviceCountText = "0";
     private bool _disposed;
     private bool _followDefault;
+    private bool _refreshingSources;
+    private bool _clickSync;
+    private bool _muteSource;
     private AudioEndpointInfo? _primaryVirtual;
     private bool _hasDriver;
     private readonly RelayCommand _virtualActionCommand;
+    private readonly RelayCommand _autoTuneCommand;
 
     public MainViewModel()
     {
@@ -47,7 +51,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _startStopCommand = new RelayCommand(ToggleStart);
         _refreshCommand = new RelayCommand(ReloadDevices);
         _virtualActionCommand = new RelayCommand(HandleVirtualAction);
+        _autoTuneCommand = new RelayCommand(OpenAutoTune);
         _followDefault = _settings.FollowDefault;
+        _muteSource = _settings.MuteSource;
+        _engine.MuteSource = _muteSource;
 
         ApplySavedSettings();
         ReloadDevices();
@@ -69,6 +76,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand RefreshCommand => _refreshCommand;
 
     public RelayCommand VirtualActionCommand => _virtualActionCommand;
+
+    public RelayCommand AutoTuneCommand => _autoTuneCommand;
 
     public bool FollowDefault
     {
@@ -124,6 +133,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         get => _selectedSource;
         set
         {
+            if (_refreshingSources || (value is null && _selectedSource is not null))
+            {
+                return;
+            }
+
             if (ReferenceEquals(_selectedSource, value))
             {
                 return;
@@ -184,7 +198,40 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Raise(nameof(StartLabel));
             Raise(nameof(StartGlyph));
             Raise(nameof(SourceSpecText));
+            Raise(nameof(CanClickSync));
             Raise(nameof(FeedbackText));
+        }
+    }
+
+    public bool ClickSync
+    {
+        get => _clickSync;
+        set
+        {
+            if (!Set(ref _clickSync, value))
+            {
+                return;
+            }
+
+            _engine.SetClickSync(value);
+        }
+    }
+
+    public bool CanClickSync => _isRunning;
+
+    public bool MuteSource
+    {
+        get => _muteSource;
+        set
+        {
+            if (!Set(ref _muteSource, value))
+            {
+                return;
+            }
+
+            _engine.MuteSource = value;
+            _settings.MuteSource = value;
+            MarkDirty();
         }
     }
 
@@ -351,6 +398,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _engine.Stop();
         IsRunning = false;
+        ClickSync = false;
         ErrorText = null;
         Raise(nameof(FeedbackText));
     }
@@ -385,6 +433,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     private void RefreshSources(string? preferredSourceId)
+    {
+        _refreshingSources = true;
+        try
+        {
+            RefreshSourcesCore(preferredSourceId);
+        }
+        finally
+        {
+            _refreshingSources = false;
+        }
+    }
+
+    private void RefreshSourcesCore(string? preferredSourceId)
     {
         var previous = preferredSourceId ?? _selectedSource?.Id;
 
@@ -461,6 +522,35 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Raise(nameof(VirtualStatusText));
         Raise(nameof(VirtualStatusBrush));
         Raise(nameof(VirtualActionLabel));
+    }
+
+    private void OpenAutoTune()
+    {
+        var targets = Devices.Where(d => d.Enabled).Select(d => (d.Id, d.Name)).ToList();
+        if (targets.Count < 2)
+        {
+            ErrorText = "Arm at least two outputs before auto-tuning.";
+            return;
+        }
+
+        var wasRunning = _isRunning;
+        if (wasRunning)
+        {
+            Stop();
+        }
+
+        var window = new CalibrationWindow(targets, _engine)
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        window.ShowDialog();
+
+        ReloadDevices();
+
+        if (wasRunning)
+        {
+            ToggleStart();
+        }
     }
 
     private void HandleVirtualAction()
@@ -630,6 +720,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         _settings.FollowDefault = _followDefault;
+        _settings.MuteSource = _muteSource;
 
         _settings.Save();
         _settingsDirty = false;

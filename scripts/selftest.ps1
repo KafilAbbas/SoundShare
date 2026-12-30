@@ -2,6 +2,8 @@ param(
     [switch]$Audible,
     [switch]$Idle,
     [switch]$Trace,
+    [switch]$Measure,
+    [switch]$Latency,
     [double]$Seconds = 4
 )
 
@@ -16,5 +18,7 @@ $args = @("run", "--project", $project, "--", "--seconds", "$Seconds")
 if ($Audible) { $args += "--audible" }
 if ($Idle) { $args += "--idle" }
 if ($Trace) { $args += "--trace" }
+if ($Measure) { $args += "--measure" }
+if ($Latency) { $args += "--latency" }
 
 & $dotnet @args
