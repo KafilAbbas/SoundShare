@@ -1,0 +1,43 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{75169369-B497-4559-A69E-A014F8950ED7}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SoundShare.Engine", "src\SoundShare.Engine\SoundShare.Engine.csproj", "{49DDBC59-50EB-4B70-A50E-FD7B8B26F235}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SoundShare.App", "src\SoundShare.App\SoundShare.App.csproj", "{66BF0E64-D906-43BE-905C-D47103C0FF21}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tools", "tools", "{245A3F3F-3B74-46DA-BA3F-9FD6D96F38C6}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SoundShare.SelfTest", "tools\SoundShare.SelfTest\SoundShare.SelfTest.csproj", "{EB5BF20A-7871-4074-965F-CB9BA639EFA9}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{49DDBC59-50EB-4B70-A50E-FD7B8B26F235}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{49DDBC59-50EB-4B70-A50E-FD7B8B26F235}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{49DDBC59-50EB-4B70-A50E-FD7B8B26F235}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{49DDBC59-50EB-4B70-A50E-FD7B8B26F235}.Release|Any CPU.Build.0 = Release|Any CPU
+		{66BF0E64-D906-43BE-905C-D47103C0FF21}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{66BF0E64-D906-43BE-905C-D47103C0FF21}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{66BF0E64-D906-43BE-905C-D47103C0FF21}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{66BF0E64-D906-43BE-905C-D47103C0FF21}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EB5BF20A-7871-4074-965F-CB9BA639EFA9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EB5BF20A-7871-4074-965F-CB9BA639EFA9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EB5BF20A-7871-4074-965F-CB9BA639EFA9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EB5BF20A-7871-4074-965F-CB9BA639EFA9}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{49DDBC59-50EB-4B70-A50E-FD7B8B26F235} = {75169369-B497-4559-A69E-A014F8950ED7}
+		{66BF0E64-D906-43BE-905C-D47103C0FF21} = {75169369-B497-4559-A69E-A014F8950ED7}
+		{EB5BF20A-7871-4074-965F-CB9BA639EFA9} = {245A3F3F-3B74-46DA-BA3F-9FD6D96F38C6}
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SoundShare.SelfTest</RootNamespace>
+    <AssemblyName>SoundShare.SelfTest</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SoundShare.Engine\SoundShare.Engine.csproj" />
+  </ItemGroup>
+</Project>

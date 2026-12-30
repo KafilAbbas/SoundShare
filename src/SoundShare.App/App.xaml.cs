@@ -1,0 +1,117 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace SoundShare.App;
+
+public partial class App : Application
+{
+    public App()
+    {
+        DispatcherUnhandledException += OnUnhandledException;
+    }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        var checkIndex = Array.IndexOf(e.Args, "--check-default");
+        if (checkIndex >= 0 && checkIndex + 1 < e.Args.Length)
+        {
+            var devices = SoundShare.Engine.Audio.AudioDeviceCatalog.EnumerateRenderDevices(out var defaultId);
+            var name = devices.FirstOrDefault(d => string.Equals(d.Id, defaultId, StringComparison.OrdinalIgnoreCase))?.Name ?? "(none)";
+            var ok = defaultId is not null
+                     && Services.DefaultDeviceSwitcher.TrySetDefault(defaultId, Services.DefaultDeviceSwitcher.MultimediaRole, out var error)
+                     && error is null;
+            File.WriteAllText(e.Args[checkIndex + 1], $"defaultId={defaultId}\ndefaultName={name}\nok={ok}\n");
+            Shutdown();
+            return;
+        }
+
+        var window = new MainWindow();
+        MainWindow = window;
+        window.Show();
+
+        if (e.Args.Contains("--demo", StringComparer.OrdinalIgnoreCase)
+            && window.DataContext is ViewModels.MainViewModel demoVm)
+        {
+            demoVm.ArmDemo();
+        }
+
+        var index = Array.IndexOf(e.Args, "--screenshot");
+        if (index < 0 || index + 1 >= e.Args.Length)
+        {
+            return;
+        }
+
+        var path = e.Args[index + 1];
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            try
+            {
+                SaveSnapshot(window, path);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(path + ".error.txt", ex.ToString());
+            }
+            window.Close();
+            Shutdown();
+        };
+        timer.Start();
+    }
+
+    private static void SaveSnapshot(Window window, string path)
+    {
+        if (window.Content is not FrameworkElement root)
+        {
+            return;
+        }
+
+        root.UpdateLayout();
+
+        var width = (int)Math.Ceiling(root.ActualWidth);
+        var height = (int)Math.Ceiling(root.ActualHeight);
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+
+        var folder = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(folder))
+        {
+            Directory.CreateDirectory(folder);
+        }
+
+        using var stream = File.Create(path);
+        encoder.Save(stream);
+
+        if (window.FindName("RefreshButton") is FrameworkElement refresh && window.FindName("ShellBorder") is FrameworkElement shell)
+        {
+            var refreshRight = refresh.TransformToAncestor(root).Transform(new Point(refresh.ActualWidth, 0)).X;
+            var refreshTop = refresh.TransformToAncestor(root).Transform(new Point(0, 0)).Y;
+            var shellRight = shell.TransformToAncestor(root).Transform(new Point(shell.ActualWidth, 0)).X;
+            File.WriteAllText(path + ".bounds.txt", $"root={root.ActualWidth:0.0} shellRight={shellRight:0.0} refreshRight={refreshRight:0.0} refreshTop={refreshTop:0.0} refreshWidth={refresh.ActualWidth:0.0}");
+        }
+    }
+
+    private void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        MessageBox.Show(
+            e.Exception.Message,
+            "SoundShare",
+            MessageBoxButton.OK,
+            MessageBoxImage.Error);
+        e.Handled = true;
+    }
+}

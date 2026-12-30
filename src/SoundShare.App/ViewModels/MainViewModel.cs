@@ -1,0 +1,638 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Threading;
+using SoundShare.App.Infrastructure;
+using SoundShare.App.Services;
+using SoundShare.Engine.Audio;
+using SoundShare.Engine.Models;
+
+namespace SoundShare.App.ViewModels;
+
+public sealed class MainViewModel : ObservableObject, IDisposable
+{
+    private readonly FanOutEngine _engine = new();
+    private readonly AppSettings _settings;
+    private readonly HashSet<string> _appliedIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _timer;
+    private readonly RelayCommand _startStopCommand;
+    private readonly RelayCommand _refreshCommand;
+
+    private AudioEndpointInfo? _selectedSource;
+    private bool _isRunning;
+    private bool _refreshPending;
+    private bool _settingsDirty;
+    private DateTime _lastSave = DateTime.MinValue;
+    private double _captureLevel;
+    private string? _errorText;
+    private string _activeOutputsText = "0";
+    private string _bufferText = "—";
+    private string _driftText = "—";
+    private string _underrunsText = "0";
+    private string _deviceCountText = "0";
+    private bool _disposed;
+    private bool _followDefault;
+    private AudioEndpointInfo? _primaryVirtual;
+    private bool _hasDriver;
+    private readonly RelayCommand _virtualActionCommand;
+
+    public MainViewModel()
+    {
+        _settings = AppSettings.Load();
+        _engine.DevicesChanged += OnEngineDevicesChanged;
+        _engine.Stopped += OnEngineStopped;
+
+        _startStopCommand = new RelayCommand(ToggleStart);
+        _refreshCommand = new RelayCommand(ReloadDevices);
+        _virtualActionCommand = new RelayCommand(HandleVirtualAction);
+        _followDefault = _settings.FollowDefault;
+
+        ApplySavedSettings();
+        ReloadDevices();
+
+        _timer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(50)
+        };
+        _timer.Tick += OnTick;
+        _timer.Start();
+    }
+
+    public ObservableCollection<AudioEndpointInfo> Sources { get; } = new();
+
+    public ObservableCollection<DeviceViewModel> Devices { get; } = new();
+
+    public RelayCommand StartStopCommand => _startStopCommand;
+
+    public RelayCommand RefreshCommand => _refreshCommand;
+
+    public RelayCommand VirtualActionCommand => _virtualActionCommand;
+
+    public bool FollowDefault
+    {
+        get => _followDefault;
+        set
+        {
+            if (!Set(ref _followDefault, value))
+            {
+                return;
+            }
+
+            _settings.FollowDefault = value;
+            MarkDirty();
+
+            if (!value)
+            {
+                return;
+            }
+
+            var target = Sources.FirstOrDefault(s =>
+                string.Equals(s.Id, _engine.DefaultDeviceId, StringComparison.OrdinalIgnoreCase));
+            if (target is not null)
+            {
+                SelectedSource = target;
+            }
+        }
+    }
+
+    public bool HasVirtualDevice => _primaryVirtual is not null;
+
+    public bool HasSoundShareDriver => _hasDriver;
+
+    public string VirtualDeviceName => _primaryVirtual?.Name ?? "No virtual device detected";
+
+    public string VirtualStatusText => _hasDriver
+        ? "DRIVER READY"
+        : _primaryVirtual is not null ? "COMPATIBLE DEVICE" : "NOT INSTALLED";
+
+    public Brush VirtualStatusBrush => _hasDriver
+        ? AccentBrush
+        : _primaryVirtual is not null ? WarnBrush : HintBrush;
+
+    public string VirtualHint => _hasDriver
+        ? "Apps can play to this speaker; SoundShare copies it to every armed output."
+        : _primaryVirtual is not null
+            ? $"Using {_primaryVirtual.Name} as the virtual endpoint."
+            : "Install the SoundShare driver to get a dedicated speaker that every app can select.";
+
+    public string VirtualActionLabel => _primaryVirtual is not null ? "Use & set as default" : "Driver setup";
+
+    public AudioEndpointInfo? SelectedSource
+    {
+        get => _selectedSource;
+        set
+        {
+            if (ReferenceEquals(_selectedSource, value))
+            {
+                return;
+            }
+
+            var changed = !string.Equals(_selectedSource?.Id, value?.Id, StringComparison.OrdinalIgnoreCase);
+            _selectedSource = value;
+            Raise(nameof(SelectedSource));
+            Raise(nameof(SourceSpecText));
+
+            if (!changed)
+            {
+                return;
+            }
+
+            _settings.SourceId = value?.Id;
+            MarkDirty();
+            RebuildDevices();
+
+            if (_followDefault && !string.Equals(value?.Id, _engine.DefaultDeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                FollowDefault = false;
+            }
+
+            if (!_isRunning)
+            {
+                return;
+            }
+
+            if (value is null)
+            {
+                Stop();
+                return;
+            }
+
+            try
+            {
+                _engine.Start(value.Id);
+                ErrorText = null;
+            }
+            catch (Exception ex)
+            {
+                ErrorText = "Could not switch source: " + ex.Message;
+            }
+        }
+    }
+
+    public bool IsRunning
+    {
+        get => _isRunning;
+        private set
+        {
+            if (!Set(ref _isRunning, value))
+            {
+                return;
+            }
+
+            Raise(nameof(StartLabel));
+            Raise(nameof(StartGlyph));
+            Raise(nameof(SourceSpecText));
+            Raise(nameof(FeedbackText));
+        }
+    }
+
+    public static Brush ErrorBrush { get; } = Frozen(0xFB, 0x71, 0x85);
+
+    public static Brush HintBrush { get; } = Frozen(0x94, 0xA3, 0xB8);
+
+    public static Brush AccentBrush { get; } = Frozen(0x5E, 0xEA, 0xD4);
+
+    public static Brush WarnBrush { get; } = Frozen(0xFB, 0xBF, 0x24);
+
+    private static Brush Frozen(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    public string StartLabel => _isRunning ? "Stop sharing" : "Start sharing";
+
+    public string StartGlyph => _isRunning ? "■" : "▶";
+
+    public double CaptureLevel
+    {
+        get => _captureLevel;
+        private set => Set(ref _captureLevel, value);
+    }
+
+    public string? ErrorText
+    {
+        get => _errorText;
+        private set
+        {
+            if (Set(ref _errorText, value))
+            {
+                Raise(nameof(HasError));
+                Raise(nameof(FeedbackText));
+                Raise(nameof(FeedbackBrush));
+            }
+        }
+    }
+
+    public bool HasError => !string.IsNullOrEmpty(_errorText);
+
+    public string FeedbackText => HasError
+        ? _errorText!
+        : _isRunning
+            ? "Audio keeps playing on the source. Every enabled output receives a synced copy."
+            : "Pick the device whose audio you want to share, arm the outputs, then start.";
+
+    public Brush FeedbackBrush => HasError ? ErrorBrush : HintBrush;
+
+    public string ActiveOutputsText
+    {
+        get => _activeOutputsText;
+        private set => Set(ref _activeOutputsText, value);
+    }
+
+    public string BufferText
+    {
+        get => _bufferText;
+        private set => Set(ref _bufferText, value);
+    }
+
+    public string DriftText
+    {
+        get => _driftText;
+        private set => Set(ref _driftText, value);
+    }
+
+    public string UnderrunsText
+    {
+        get => _underrunsText;
+        private set => Set(ref _underrunsText, value);
+    }
+
+    public string DeviceCountText
+    {
+        get => _deviceCountText;
+        private set => Set(ref _deviceCountText, value);
+    }
+
+    public string SourceSpecText
+    {
+        get
+        {
+            if (_isRunning)
+            {
+                var stats = _engine.GetEngineStats();
+                if (stats.SampleRate > 0)
+                {
+                    return $"{stats.SampleRate / 1000.0:0.#} kHz · {stats.Channels} ch · loopback";
+                }
+            }
+
+            return _selectedSource?.SpecLabel ?? "No capture device";
+        }
+    }
+
+    public bool IsEmpty => Devices.Count == 0;
+
+    public bool DemoMode { get; private set; }
+
+    public void ArmDemo()
+    {
+        DemoMode = true;
+        foreach (var vm in Devices)
+        {
+            vm.Enabled = true;
+            vm.Muted = true;
+            vm.Volume = 0.8;
+        }
+
+        if (!_isRunning)
+        {
+            ToggleStart();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _timer.Stop();
+        Persist();
+        _engine.DevicesChanged -= OnEngineDevicesChanged;
+        _engine.Stopped -= OnEngineStopped;
+        _engine.Dispose();
+    }
+
+    private void ToggleStart()
+    {
+        if (_isRunning)
+        {
+            Stop();
+            return;
+        }
+
+        if (_selectedSource is null)
+        {
+            ErrorText = "Select a capture source first.";
+            return;
+        }
+
+        try
+        {
+            _engine.Start(_selectedSource.Id);
+            ErrorText = null;
+            IsRunning = true;
+            Raise(nameof(FeedbackText));
+        }
+        catch (Exception ex)
+        {
+            ErrorText = "Could not start capture: " + ex.Message;
+            IsRunning = false;
+        }
+    }
+
+    private void Stop()
+    {
+        _engine.Stop();
+        IsRunning = false;
+        ErrorText = null;
+        Raise(nameof(FeedbackText));
+    }
+
+    private void ReloadDevices()
+    {
+        var preferred = _selectedSource?.Id ?? _settings.SourceId;
+        _engine.RefreshDevices();
+        ApplySavedSettings();
+        RefreshSources(preferred);
+    }
+
+    private void ApplySavedSettings()
+    {
+        foreach (var device in _engine.Devices)
+        {
+            if (!_appliedIds.Add(device.Id))
+            {
+                continue;
+            }
+
+            if (!_settings.Devices.TryGetValue(device.Id, out var saved))
+            {
+                continue;
+            }
+
+            _engine.SetSinkVolume(device.Id, (float)saved.Volume);
+            _engine.SetSinkDelay(device.Id, saved.DelayMs);
+            _engine.SetSinkMuted(device.Id, saved.Muted);
+            _engine.SetSinkEnabled(device.Id, saved.Enabled);
+        }
+    }
+
+    private void RefreshSources(string? preferredSourceId)
+    {
+        var previous = preferredSourceId ?? _selectedSource?.Id;
+
+        Sources.Clear();
+        foreach (var device in _engine.Devices)
+        {
+            Sources.Add(device);
+        }
+
+        AudioEndpointInfo? pick = null;
+        if (_followDefault)
+        {
+            pick = Sources.FirstOrDefault(s => string.Equals(s.Id, _engine.DefaultDeviceId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (pick is null && previous is not null)
+        {
+            pick = Sources.FirstOrDefault(s => string.Equals(s.Id, previous, StringComparison.OrdinalIgnoreCase));
+        }
+
+        pick ??= Sources.FirstOrDefault(s => string.Equals(s.Id, _engine.DefaultDeviceId, StringComparison.OrdinalIgnoreCase));
+        pick ??= Sources.FirstOrDefault();
+
+        _selectedSource = pick;
+        Raise(nameof(SelectedSource));
+        Raise(nameof(SourceSpecText));
+
+        if (pick is not null && pick.Id != _settings.SourceId)
+        {
+            _settings.SourceId = pick.Id;
+            MarkDirty();
+        }
+
+        RebuildDevices();
+    }
+
+    private void RebuildDevices()
+    {
+        foreach (var old in Devices)
+        {
+            old.Edited -= OnDeviceEdited;
+        }
+
+        Devices.Clear();
+
+        var sourceId = _selectedSource?.Id;
+        foreach (var device in _engine.Devices)
+        {
+            if (string.Equals(device.Id, sourceId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var vm = new DeviceViewModel(_engine, device);
+            vm.Edited += OnDeviceEdited;
+            Devices.Add(vm);
+        }
+
+        DeviceCountText = Devices.Count.ToString();
+        Raise(nameof(IsEmpty));
+        RefreshVirtualState();
+    }
+
+    private void RefreshVirtualState()
+    {
+        var candidates = _engine.Devices.Where(VirtualOutputs.IsCompatible).ToList();
+        _primaryVirtual = candidates.FirstOrDefault(VirtualOutputs.IsOurs) ?? candidates.FirstOrDefault();
+        _hasDriver = candidates.Any(VirtualOutputs.IsOurs);
+
+        Raise(nameof(HasVirtualDevice));
+        Raise(nameof(HasSoundShareDriver));
+        Raise(nameof(VirtualDeviceName));
+        Raise(nameof(VirtualHint));
+        Raise(nameof(VirtualStatusText));
+        Raise(nameof(VirtualStatusBrush));
+        Raise(nameof(VirtualActionLabel));
+    }
+
+    private void HandleVirtualAction()
+    {
+        var device = _primaryVirtual;
+        if (device is null)
+        {
+            OpenDriverSetup();
+            return;
+        }
+
+        if (!DefaultDeviceSwitcher.TrySetDefault(device.Id, out var error))
+        {
+            ErrorText = "Could not set the default output: " + error;
+            return;
+        }
+
+        ErrorText = null;
+        _engine.RefreshDevices();
+        RefreshSources(device.Id);
+
+        if (!_isRunning)
+        {
+            return;
+        }
+
+        try
+        {
+            _engine.Start(device.Id);
+        }
+        catch (Exception ex)
+        {
+            ErrorText = "Could not capture the virtual device: " + ex.Message;
+        }
+    }
+
+    private static void OpenDriverSetup()
+    {
+        try
+        {
+            var folder = FindDriverFolder();
+            if (folder is not null)
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+                return;
+            }
+
+            Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true });
+        }
+        catch
+        {
+        }
+    }
+
+    private static string? FindDriverFolder()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var depth = 0; depth < 8 && directory is not null; depth++)
+        {
+            var candidate = Path.Combine(directory.FullName, "driver");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            directory = directory.Parent;
+        }
+
+        return null;
+    }
+
+    private void OnDeviceEdited() => MarkDirty();
+
+    private void MarkDirty() => _settingsDirty = true;
+
+    private void OnEngineDevicesChanged(object? sender, EventArgs e) => _refreshPending = true;
+
+    private void OnEngineStopped(object? sender, EventArgs e)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            return;
+        }
+
+        dispatcher.BeginInvoke(() =>
+        {
+            IsRunning = false;
+            ErrorText = "Capture stopped because the source device went away.";
+        });
+    }
+
+    private void OnTick(object? sender, EventArgs e)
+    {
+        if (_refreshPending)
+        {
+            _refreshPending = false;
+            ReloadDevices();
+        }
+
+        var engineStats = _engine.GetEngineStats();
+
+        var captureTarget = Math.Sqrt(Math.Clamp(engineStats.CapturePeak, 0.0, 1.0));
+        var captureNext = Math.Max(captureTarget, _captureLevel * 0.86);
+        CaptureLevel = captureNext < 0.003 ? 0 : captureNext;
+
+        var enabled = 0;
+        var streaming = 0;
+        var bufferSum = 0.0;
+        var maxPpm = 0.0;
+        long underruns = 0;
+
+        foreach (var vm in Devices)
+        {
+            var stats = _engine.GetSinkStats(vm.Id);
+            vm.ApplyStats(stats, engineStats.IsRunning);
+
+            if (!stats.Enabled)
+            {
+                continue;
+            }
+
+            enabled++;
+            if (stats.State == SinkState.Streaming)
+            {
+                streaming++;
+                bufferSum += stats.BufferMs;
+                maxPpm = Math.Max(maxPpm, Math.Abs(stats.RatePpm));
+            }
+
+            underruns += stats.Underruns;
+        }
+
+        ActiveOutputsText = enabled.ToString();
+        BufferText = streaming > 0 ? $"{bufferSum / streaming:0} ms" : "—";
+        DriftText = streaming > 0 ? $"{maxPpm:0} ppm" : "—";
+        UnderrunsText = underruns.ToString();
+
+        if (_settingsDirty && (DateTime.UtcNow - _lastSave).TotalMilliseconds > 800)
+        {
+            Persist();
+        }
+    }
+
+    private void Persist()
+    {
+        if (DemoMode)
+        {
+            _settingsDirty = false;
+            return;
+        }
+
+        foreach (var vm in Devices)
+        {
+            _settings.Devices[vm.Id] = new DeviceSetting
+            {
+                Enabled = vm.Enabled,
+                Volume = vm.Volume,
+                DelayMs = (int)vm.DelayMs,
+                Muted = vm.Muted
+            };
+        }
+
+        if (_selectedSource is not null)
+        {
+            _settings.SourceId = _selectedSource.Id;
+        }
+
+        _settings.FollowDefault = _followDefault;
+
+        _settings.Save();
+        _settingsDirty = false;
+        _lastSave = DateTime.UtcNow;
+    }
+}

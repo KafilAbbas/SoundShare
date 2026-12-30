@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <Company>SoundShare</Company>
+    <Product>SoundShare</Product>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+</Project>

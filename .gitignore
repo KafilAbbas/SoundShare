@@ -1,0 +1,9 @@
+.dotnet/
+bin/
+obj/
+driver/upstream/
+driver/build/
+*.user
+.vs/
+publish/
+*.log
