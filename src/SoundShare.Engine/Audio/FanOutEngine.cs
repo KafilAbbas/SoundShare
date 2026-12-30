@@ -15,9 +15,10 @@ public sealed class FanOutEngine : IDisposable
         public float Volume = 1.0f;
         public int DelayMs;
         public bool Muted;
+        public OutputRole Role = OutputRole.Mirror;
     }
 
-    private readonly record struct SinkConfigSnapshot(float Volume, int DelayMs, bool Muted);
+    private readonly record struct SinkConfigSnapshot(float Volume, int DelayMs, bool Muted, OutputRole Role);
 
     private sealed record DeviceSnapshot(IReadOnlyList<AudioEndpointInfo> Devices, string? DefaultDeviceId);
 
@@ -135,6 +136,14 @@ public sealed class FanOutEngine : IDisposable
         }
     }
 
+    public OutputRole SinkRole(string deviceId)
+    {
+        lock (_stateGate)
+        {
+            return Config(deviceId).Role;
+        }
+    }
+
     public void SetSinkEnabled(string deviceId, bool enabled)
     {
         SinkConfigSnapshot? startConfig = null;
@@ -164,7 +173,7 @@ public sealed class FanOutEngine : IDisposable
                     return;
                 }
 
-                startConfig = new SinkConfigSnapshot(config.Volume, config.DelayMs, config.Muted);
+                startConfig = new SinkConfigSnapshot(config.Volume, config.DelayMs, config.Muted, config.Role);
                 format = _captureFormat;
                 sessionId = _sessionId;
             }
@@ -221,6 +230,19 @@ public sealed class FanOutEngine : IDisposable
         }
 
         sink?.SetMuted(muted);
+    }
+
+    public void SetSinkRole(string deviceId, OutputRole role)
+    {
+        var safe = Enum.IsDefined(role) ? role : OutputRole.Mirror;
+        SinkPipeline? sink;
+        lock (_stateGate)
+        {
+            Config(deviceId).Role = safe;
+            _sinks.TryGetValue(deviceId, out sink);
+        }
+
+        sink?.SetRole(safe);
     }
 
     public SinkStats GetSinkStats(string deviceId)
@@ -320,7 +342,7 @@ public sealed class FanOutEngine : IDisposable
                 {
                     if (pair.Value.Enabled)
                     {
-                        toStart.Add((pair.Key, new SinkConfigSnapshot(pair.Value.Volume, pair.Value.DelayMs, pair.Value.Muted)));
+                        toStart.Add((pair.Key, new SinkConfigSnapshot(pair.Value.Volume, pair.Value.DelayMs, pair.Value.Muted, pair.Value.Role)));
                     }
                 }
             }
@@ -835,6 +857,7 @@ public sealed class FanOutEngine : IDisposable
             device = null; // Ownership transferred to SinkPipeline.
             sink.SetDsp(_dspSettings);
             sink.SetSpatial(_spatialSettings);
+            sink.SetRole(config.Role);
             sink.SetBypassProcessing(_clickSync);
             sink.SetVolume(config.Volume);
             sink.SetMuted(config.Muted);
@@ -848,7 +871,7 @@ public sealed class FanOutEngine : IDisposable
                 var currentConfig = Config(deviceId);
                 if (_running && _sessionId == sessionId && currentConfig.Enabled && !_sinks.ContainsKey(deviceId))
                 {
-                    latest = new SinkConfigSnapshot(currentConfig.Volume, currentConfig.DelayMs, currentConfig.Muted);
+                    latest = new SinkConfigSnapshot(currentConfig.Volume, currentConfig.DelayMs, currentConfig.Muted, currentConfig.Role);
                     _sinks[deviceId] = sink;
                     _activeSinks = _sinks.Values.ToArray();
                     _errors.Remove(deviceId);
@@ -864,6 +887,7 @@ public sealed class FanOutEngine : IDisposable
             {
                 sink.SetDsp(_dspSettings);
                 sink.SetSpatial(_spatialSettings);
+                sink.SetRole(latest.Value.Role);
                 sink.SetBypassProcessing(_clickSync);
                 sink.SetVolume(latest.Value.Volume);
                 sink.SetMuted(latest.Value.Muted);

@@ -25,7 +25,10 @@ internal sealed class SinkPipeline : IDisposable
     private readonly float[] _aaState;
     private readonly float[] _dspFrame;
     private readonly DspChain _dsp;
+    private readonly RoleMatrixProcessor _roleProcessor;
     private readonly BinauralRenderer _spatial;
+    private SpatialSettings? _cachedBaseSpatial;
+    private SpatialSettings _cachedForcedSpatial = new(true, SpatialMode.Virtual714, 0.35f);
     private volatile bool _bypassProcessing;
     private readonly int _frameMask;
     private readonly int _ringFrames;
@@ -66,6 +69,7 @@ internal sealed class SinkPipeline : IDisposable
         _aaState = new float[_outChannels];
         _dspFrame = new float[_outChannels];
         _dsp = new DspChain(_outputFormat.SampleRate, _outChannels);
+        _roleProcessor = new RoleMatrixProcessor(_outputFormat.SampleRate, _outChannels);
         _spatial = new BinauralRenderer(_outputFormat.SampleRate);
 
         var maxMs = BaseDelayMs + MaxUserDelayMs + 600;
@@ -110,6 +114,7 @@ internal sealed class SinkPipeline : IDisposable
             _fadeRemaining = FadeFrames;
             Array.Clear(_aaState, 0, _aaState.Length);
             _dsp.Reset();
+            _roleProcessor.Reset();
             _spatial.Reset();
             AppendSilence(_targetFrames);
         }
@@ -249,7 +254,9 @@ internal sealed class SinkPipeline : IDisposable
             var bytesPerSample = _outputFormat.BitsPerSample / 8;
             var bypassFx = _bypassProcessing;
             var dspSettings = bypassFx ? DspSettings.Default : _dsp.SyncBlock();
-            var spatialSettings = bypassFx ? SpatialSettings.Default : _spatial.SyncBlock();
+            var role = bypassFx ? OutputRole.Mirror : _roleProcessor.SyncBlock();
+            var baseSpatial = bypassFx ? SpatialSettings.Default : _spatial.SyncBlock();
+            var spatialSettings = ResolveEffectiveSpatial(role, baseSpatial);
 
             while (produced < frames)
             {
@@ -300,7 +307,8 @@ internal sealed class SinkPipeline : IDisposable
                     if (!bypassFx)
                     {
                         _dsp.ProcessFrame(_dspFrame, dspSettings);
-                        if (_outChannels >= 2)
+                        _roleProcessor.ProcessFrame(_dspFrame, role);
+                        if (_outChannels >= 2 && !spatialSettings.IsTransparent)
                         {
                             var sl = _dspFrame[0];
                             var sr = _dspFrame[1];
@@ -338,6 +346,7 @@ internal sealed class SinkPipeline : IDisposable
                     {
                         Array.Clear(_aaState, 0, _aaState.Length);
                         _dsp.Reset();
+                        _roleProcessor.Reset();
                         _spatial.Reset();
                         _wasSilent = true;
                     }
@@ -393,7 +402,31 @@ internal sealed class SinkPipeline : IDisposable
 
     public void SetSpatial(SpatialSettings settings) => _spatial.SetSettings(settings);
 
+    public void SetRole(OutputRole role) => _roleProcessor.SetRole(role);
+
     public void SetBypassProcessing(bool bypass) => _bypassProcessing = bypass;
+
+    private SpatialSettings ResolveEffectiveSpatial(OutputRole role, SpatialSettings baseSpatial)
+    {
+        if (role == OutputRole.Mirror)
+        {
+            return baseSpatial;
+        }
+
+        if (role == OutputRole.BinauralHeadphones)
+        {
+            if (!ReferenceEquals(baseSpatial, _cachedBaseSpatial))
+            {
+                _cachedBaseSpatial = baseSpatial;
+                var mode = baseSpatial.Mode == SpatialMode.Off ? SpatialMode.Virtual714 : baseSpatial.Mode;
+                _cachedForcedSpatial = new SpatialSettings(true, mode, baseSpatial.RoomSize);
+            }
+            return _cachedForcedSpatial;
+        }
+
+        // Physical room roles (Front, Center, Surround, Height, Sub) never get HRTF binaural filtering.
+        return SpatialSettings.Default;
+    }
 
     public void SetMuted(bool muted)
     {

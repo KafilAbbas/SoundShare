@@ -2,8 +2,11 @@ using System.Windows.Media;
 using SoundShare.App.Infrastructure;
 using SoundShare.Engine.Audio;
 using SoundShare.Engine.Models;
+using SoundShare.Engine.Spatial;
 
 namespace SoundShare.App.ViewModels;
+
+public sealed record RoleOption(OutputRole Role, string Label);
 
 public sealed class DeviceViewModel : ObservableObject
 {
@@ -21,10 +24,15 @@ public sealed class DeviceViewModel : ObservableObject
     private double _volume;
     private double _delayMs;
     private bool _muted;
+    private OutputRole _role;
+    private RoleOption _selectedRoleOption;
     private double _level;
     private string _statusText = "Idle";
     private Brush _statusBrush = IdleBrush;
     private string _bufferText = string.Empty;
+
+    public static IReadOnlyList<RoleOption> RoleOptions { get; } =
+        OutputRoleInfo.All.Select(r => new RoleOption(r, OutputRoleInfo.DisplayName(r))).ToList();
 
     public DeviceViewModel(FanOutEngine engine, AudioEndpointInfo info)
     {
@@ -34,6 +42,8 @@ public sealed class DeviceViewModel : ObservableObject
         _volume = engine.SinkVolume(info.Id);
         _delayMs = engine.SinkDelayMs(info.Id);
         _muted = engine.SinkMuted(info.Id);
+        _role = engine.SinkRole(info.Id);
+        _selectedRoleOption = RoleOptions.FirstOrDefault(o => o.Role == _role) ?? RoleOptions[0];
     }
 
     public AudioEndpointInfo Info { get; }
@@ -123,6 +133,45 @@ public sealed class DeviceViewModel : ObservableObject
             Edited?.Invoke();
         }
     }
+
+    public OutputRole Role
+    {
+        get => _role;
+        set
+        {
+            var safe = Enum.IsDefined(value) ? value : OutputRole.Mirror;
+            if (!Set(ref _role, safe))
+            {
+                return;
+            }
+
+            _engine.SetSinkRole(Id, safe);
+            var match = RoleOptions.FirstOrDefault(o => o.Role == safe) ?? RoleOptions[0];
+            if (!ReferenceEquals(_selectedRoleOption, match))
+            {
+                _selectedRoleOption = match;
+                Raise(nameof(SelectedRoleOption));
+            }
+            Raise(nameof(RoleLabel));
+            Edited?.Invoke();
+        }
+    }
+
+    public RoleOption SelectedRoleOption
+    {
+        get => _selectedRoleOption;
+        set
+        {
+            if (value is null || !Set(ref _selectedRoleOption, value))
+            {
+                return;
+            }
+
+            Role = value.Role;
+        }
+    }
+
+    public string RoleLabel => OutputRoleInfo.DisplayName(_role);
 
     public bool CanMute => _enabled;
 

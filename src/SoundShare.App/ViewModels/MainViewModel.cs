@@ -707,6 +707,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _engine.SetSinkVolume(device.Id, (float)saved.Volume);
             _engine.SetSinkDelay(device.Id, saved.DelayMs);
             _engine.SetSinkMuted(device.Id, saved.Muted);
+            _engine.SetSinkRole(device.Id, OutputRoleInfo.ParseOrDefault(saved.Role));
             _engine.SetSinkEnabled(device.Id, saved.Enabled);
         }
     }
@@ -800,6 +801,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         DeviceCountText = Devices.Count.ToString();
         Raise(nameof(IsEmpty));
+        Raise(nameof(RoleSummaryText));
         RefreshVirtualState();
     }
 
@@ -916,7 +918,37 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return null;
     }
 
-    private void OnDeviceEdited() => MarkDirty();
+    public string RoleSummaryText
+    {
+        get
+        {
+            var armed = Devices.Where(d => d.Enabled).ToList();
+            if (armed.Count == 0)
+            {
+                return "No active outputs.";
+            }
+
+            var discrete = armed.Count(d => d.Role is OutputRole.Front or OutputRole.Center or OutputRole.Surround or OutputRole.Height or OutputRole.Sub);
+            var binaural = armed.Count(d => d.Role == OutputRole.BinauralHeadphones);
+            if (discrete == 0 && binaural == 0)
+            {
+                return $"{armed.Count} output{(armed.Count == 1 ? "" : "s")} in mirror mode.";
+            }
+
+            var parts = new List<string>();
+            if (discrete > 0) parts.Add($"{discrete} discrete speaker{(discrete == 1 ? "" : "s")}");
+            if (binaural > 0) parts.Add($"{binaural} binaural 3D");
+            var mirrors = armed.Count - discrete - binaural;
+            if (mirrors > 0) parts.Add($"{mirrors} mirror");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    private void OnDeviceEdited()
+    {
+        Raise(nameof(RoleSummaryText));
+        MarkDirty();
+    }
 
     private void MarkDirty() => _settingsDirty = true;
 
@@ -1015,7 +1047,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 Enabled = vm.Enabled,
                 Volume = vm.Volume,
                 DelayMs = (int)vm.DelayMs,
-                Muted = vm.Muted
+                Muted = vm.Muted,
+                Role = vm.Role.ToString()
             };
         }
 

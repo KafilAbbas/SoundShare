@@ -59,8 +59,8 @@ public static class VirtualSpeakerLayouts
     public static readonly SpeakerPosition FrontLeft = new(SpeakerRole.FrontLeft, "FL", -30f, 0f);
     public static readonly SpeakerPosition FrontRight = new(SpeakerRole.FrontRight, "FR", 30f, 0f);
     public static readonly SpeakerPosition Center = new(SpeakerRole.Center, "C", 0f, 0f);
-    public static readonly SpeakerPosition SideLeft = new(SpeakerRole.SideLeft, "SL", -95f, 0f);
-    public static readonly SpeakerPosition SideRight = new(SpeakerRole.SideRight, "SR", 95f, 0f);
+    public static readonly SpeakerPosition SideLeft = new(SpeakerRole.SideLeft, "SL", -100f, 0f);
+    public static readonly SpeakerPosition SideRight = new(SpeakerRole.SideRight, "SR", 100f, 0f);
     public static readonly SpeakerPosition RearLeft = new(SpeakerRole.RearLeft, "RL", -140f, 0f);
     public static readonly SpeakerPosition RearRight = new(SpeakerRole.RearRight, "RR", 140f, 0f);
     public static readonly SpeakerPosition FrontHeightLeft = new(SpeakerRole.FrontHeightLeft, "FHL", -35f, 42f);
@@ -73,9 +73,7 @@ public static class VirtualSpeakerLayouts
         SpatialMode.StereoRoom => new[] { FrontLeft, FrontRight },
         SpatialMode.Virtual51 => new[]
         {
-            FrontLeft, FrontRight, Center,
-            new SpeakerPosition(SpeakerRole.SideLeft, "SL", -110f, 0f),
-            new SpeakerPosition(SpeakerRole.SideRight, "SR", 110f, 0f)
+            FrontLeft, FrontRight, Center, SideLeft, SideRight
         },
         SpatialMode.Virtual71 => new[]
         {

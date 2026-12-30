@@ -13,6 +13,7 @@ public sealed class DeviceSetting
     public double Volume { get; set; } = 1.0;
     public int DelayMs { get; set; }
     public bool Muted { get; set; }
+    public string Role { get; set; } = nameof(OutputRole.Mirror);
 }
 
 public sealed class DspProfileSettings
