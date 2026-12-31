@@ -17,9 +17,21 @@ public sealed class FanOutEngine : IDisposable
         public int DelayMs;
         public bool Muted;
         public OutputRole Role = OutputRole.Mirror;
+        public bool HasRoomPosition;
+        public float RoomX;
+        public float RoomY;
+        public float RoomZ;
     }
 
-    private readonly record struct SinkConfigSnapshot(float Volume, int DelayMs, bool Muted, OutputRole Role);
+    private readonly record struct SinkConfigSnapshot(
+        float Volume,
+        int DelayMs,
+        bool Muted,
+        OutputRole Role,
+        bool HasRoomPosition,
+        float RoomX,
+        float RoomY,
+        float RoomZ);
 
     private sealed record DeviceSnapshot(IReadOnlyList<AudioEndpointInfo> Devices, string? DefaultDeviceId);
 
@@ -224,7 +236,15 @@ public sealed class FanOutEngine : IDisposable
                     return true;
                 }
 
-                startConfig = new SinkConfigSnapshot(config.Volume, config.DelayMs, config.Muted, config.Role);
+                startConfig = new SinkConfigSnapshot(
+                    config.Volume,
+                    config.DelayMs,
+                    config.Muted,
+                    config.Role,
+                    config.HasRoomPosition,
+                    config.RoomX,
+                    config.RoomY,
+                    config.RoomZ);
                 format = _captureFormat;
                 sessionId = _sessionId;
             }
@@ -296,6 +316,23 @@ public sealed class FanOutEngine : IDisposable
         }
 
         sink?.SetRole(safe);
+    }
+
+    public void SetSinkRoomPosition(string deviceId, float x, float y, float z)
+    {
+        var c = new RoomCoordinate(x, y, z).Clamped();
+        SinkPipeline? sink;
+        lock (_stateGate)
+        {
+            var cfg = Config(deviceId);
+            cfg.HasRoomPosition = true;
+            cfg.RoomX = c.X;
+            cfg.RoomY = c.Y;
+            cfg.RoomZ = c.Z;
+            _sinks.TryGetValue(deviceId, out sink);
+        }
+
+        sink?.SetRoomPosition(c.X, c.Y, c.Z);
     }
 
     public SinkStats GetSinkStats(string deviceId)
@@ -395,7 +432,15 @@ public sealed class FanOutEngine : IDisposable
                 {
                     if (pair.Value.Enabled)
                     {
-                        toStart.Add((pair.Key, new SinkConfigSnapshot(pair.Value.Volume, pair.Value.DelayMs, pair.Value.Muted, pair.Value.Role)));
+                        toStart.Add((pair.Key, new SinkConfigSnapshot(
+                    pair.Value.Volume,
+                    pair.Value.DelayMs,
+                    pair.Value.Muted,
+                    pair.Value.Role,
+                    pair.Value.HasRoomPosition,
+                    pair.Value.RoomX,
+                    pair.Value.RoomY,
+                    pair.Value.RoomZ)));
                     }
                 }
             }
@@ -634,6 +679,102 @@ public sealed class FanOutEngine : IDisposable
     {
         var chirp = LatencyMeasurer.BuildChirp(48000, 350, 300, 3500);
         return _relayServer.PlayChirpOnClientAsync(clientId, chirp, 48000, token, trailingSilenceMs: 120);
+    }
+
+    /// <summary>
+    /// Plays a pure Left-only or Right-only test chirp through matching devices.
+    /// </summary>
+    public Task PlayStereoTestToneAsync(bool isLeft, CancellationToken token) =>
+        PlayDirectionalTestToneAsync(isLeft ? RoomTestZone.Left : RoomTestZone.Right, token);
+
+    /// <summary>
+    /// Plays a signature test chirp strictly on local AND Wi-Fi devices matching the given
+    /// 3D directional zone (Left, Right, Front, Back, Top, Bottom, Center).
+    /// Returns the number of devices that matched and played.
+    /// </summary>
+    public async Task<int> PlayDirectionalTestToneAsync(RoomTestZone zone, CancellationToken token)
+    {
+        const int sampleRate = 48000;
+        var (startHz, endHz) = RoomPlacementHelper.TestZoneFrequency(zone);
+        var chirp = LatencyMeasurer.BuildChirp(sampleRate, 460, startHz, endHz);
+        var wifiTask = _relayServer.PlayDirectionalTestToneAsync(zone, chirp, sampleRate, token, trailingSilenceMs: 120);
+
+        List<(string Id, float Gain)> localTargets;
+        lock (_stateGate)
+        {
+            localTargets = _configs
+                .Where(p =>
+                    p.Value.Enabled &&
+                    p.Value.HasRoomPosition &&
+                    RoomPlacementHelper.MatchesTestZone(
+                        zone,
+                        p.Value.Role,
+                        new RoomCoordinate(p.Value.RoomX, p.Value.RoomY, p.Value.RoomZ)))
+                .Select(p => (p.Key, p.Value.Volume))
+                .ToList();
+        }
+
+        var localTasks = localTargets.Select(t => Task.Run(() =>
+        {
+            try
+            {
+                using var enumerator = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+                using var device = enumerator.GetDevice(t.Id);
+                using var player = new NAudio.Wave.WasapiOut(device, NAudio.CoreAudioApi.AudioClientShareMode.Shared, false, 30);
+                var fmt = device.AudioClient.MixFormat;
+                var rate = fmt.SampleRate;
+                var devChirp = rate == sampleRate
+                    ? chirp
+                    : LatencyMeasurer.BuildChirp(rate, 460, startHz, endHz);
+                var stereo = new float[devChirp.Length * 2];
+                for (var i = 0; i < devChirp.Length; i++)
+                {
+                    var sample = Math.Clamp(devChirp[i] * t.Gain, -1f, 1f);
+                    stereo[i * 2] = sample;
+                    stereo[i * 2 + 1] = sample;
+                }
+
+                var provider = new StereoFloatTestProvider(stereo, fmt);
+                player.Init(provider);
+                player.Play();
+                _ = token.WaitHandle.WaitOne(600);
+                player.Stop();
+            }
+            catch
+            {
+            }
+        }, token)).ToList();
+
+        await Task.WhenAll(localTasks).ConfigureAwait(false);
+        var wifiCount = await wifiTask.ConfigureAwait(false);
+        return localTargets.Count + wifiCount;
+    }
+
+    private sealed class StereoFloatTestProvider(float[] stereo, WaveFormat format) : IWaveProvider
+    {
+        private int _frame;
+        private readonly int _totalFrames = stereo.Length / 2;
+
+        public WaveFormat WaveFormat => format;
+
+        public int Read(byte[] buffer, int offset, int count)
+        {
+            var frameBytes = format.BlockAlign;
+            var frames = count / frameBytes;
+            var bps = format.BitsPerSample / 8;
+            for (var f = 0; f < frames; f++)
+            {
+                var l = _frame < _totalFrames ? stereo[_frame * 2] : 0f;
+                var r = _frame < _totalFrames ? stereo[_frame * 2 + 1] : 0f;
+                for (var ch = 0; ch < format.Channels; ch++)
+                {
+                    var sample = ch == 0 ? l : ch == 1 ? r : 0.5f * (l + r);
+                    PcmConvert.WriteSample(buffer, offset + f * frameBytes + ch * bps, format, sample);
+                }
+                _frame++;
+            }
+            return count;
+        }
     }
 
     public void Stop()
@@ -1010,6 +1151,10 @@ public sealed class FanOutEngine : IDisposable
             sink.SetDsp(_dspSettings);
             sink.SetSpatial(_spatialSettings);
             sink.SetRole(config.Role);
+            if (config.HasRoomPosition)
+            {
+                sink.SetRoomPosition(config.RoomX, config.RoomY, config.RoomZ);
+            }
             sink.SetBypassProcessing(_clickSync);
             sink.SetVolume(config.Volume);
             sink.SetMuted(config.Muted);
@@ -1023,7 +1168,15 @@ public sealed class FanOutEngine : IDisposable
                 var currentConfig = Config(deviceId);
                 if (_running && _sessionId == sessionId && currentConfig.Enabled && !_sinks.ContainsKey(deviceId))
                 {
-                    latest = new SinkConfigSnapshot(currentConfig.Volume, currentConfig.DelayMs, currentConfig.Muted, currentConfig.Role);
+                    latest = new SinkConfigSnapshot(
+                        currentConfig.Volume,
+                        currentConfig.DelayMs,
+                        currentConfig.Muted,
+                        currentConfig.Role,
+                        currentConfig.HasRoomPosition,
+                        currentConfig.RoomX,
+                        currentConfig.RoomY,
+                        currentConfig.RoomZ);
                     _sinks[deviceId] = sink;
                     _activeSinks = _sinks.Values.ToArray();
                     _errors.Remove(deviceId);
@@ -1040,6 +1193,10 @@ public sealed class FanOutEngine : IDisposable
                 sink.SetDsp(_dspSettings);
                 sink.SetSpatial(_spatialSettings);
                 sink.SetRole(latest.Value.Role);
+                if (latest.Value.HasRoomPosition)
+                {
+                    sink.SetRoomPosition(latest.Value.RoomX, latest.Value.RoomY, latest.Value.RoomZ);
+                }
                 sink.SetBypassProcessing(_clickSync);
                 sink.SetVolume(latest.Value.Volume);
                 sink.SetMuted(latest.Value.Muted);

@@ -150,10 +150,11 @@
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Height" Value="34" />
+        <Setter Property="Padding" Value="12,0" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Bd" CornerRadius="10" Background="#145EEAD4" BorderBrush="#3D5EEAD4" BorderThickness="1" Padding="12,0">
+                    <Border x:Name="Bd" CornerRadius="10" Background="#145EEAD4" BorderBrush="#3D5EEAD4" BorderThickness="1" Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>

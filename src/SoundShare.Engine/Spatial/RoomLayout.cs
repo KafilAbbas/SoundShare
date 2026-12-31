@@ -21,6 +21,21 @@ public enum RoomZone
     Sub
 }
 
+/// <summary>
+/// Full 3D directional test zones for verifying isolation across every axis:
+/// Left / Right (X), Front / Back (Y), Top / Bottom (Z), and Center dialogue.
+/// </summary>
+public enum RoomTestZone
+{
+    Left,
+    Right,
+    Front,
+    Back,
+    Top,
+    Bottom,
+    Center
+}
+
 public readonly record struct RoomCoordinate(float X, float Y, float Z)
 {
     public RoomCoordinate Clamped() => new(
@@ -270,6 +285,51 @@ public static class RoomPlacementHelper
         _ => (new RoomCoordinate(0f, 0f, 0f), OutputRole.Mirror)
     };
 
+    public static string TestZoneLabel(RoomTestZone zone) => zone switch
+    {
+        RoomTestZone.Left => "LEFT",
+        RoomTestZone.Right => "RIGHT",
+        RoomTestZone.Front => "FRONT",
+        RoomTestZone.Back => "BACK",
+        RoomTestZone.Top => "TOP",
+        RoomTestZone.Bottom => "BOTTOM",
+        RoomTestZone.Center => "CENTER",
+        _ => zone.ToString().ToUpperInvariant()
+    };
+
+    public static (double StartHz, double EndHz) TestZoneFrequency(RoomTestZone zone) => zone switch
+    {
+        RoomTestZone.Left => (420, 1800),
+        RoomTestZone.Right => (620, 2600),
+        RoomTestZone.Front => (520, 1650),
+        RoomTestZone.Back => (340, 1050),
+        RoomTestZone.Top => (2200, 4400),
+        RoomTestZone.Bottom => (75, 160),
+        RoomTestZone.Center => (760, 2000),
+        _ => (440, 1600)
+    };
+
+    /// <summary>
+    /// Returns true strictly for devices placed in the requested 3D directional zone so
+    /// testing L, R, F, Back, Top, Bottom, or Center plays ONLY on matching speakers.
+    /// </summary>
+    public static bool MatchesTestZone(RoomTestZone zone, OutputRole role, RoomCoordinate coordinate)
+    {
+        var c = coordinate.Clamped();
+        return zone switch
+        {
+            RoomTestZone.Left => role is not (OutputRole.Center or OutputRole.Sub or OutputRole.Mirror) && c.X <= -0.35f,
+            RoomTestZone.Right => role is not (OutputRole.Center or OutputRole.Sub or OutputRole.Mirror) && c.X >= 0.35f,
+            RoomTestZone.Front => role is not (OutputRole.Height or OutputRole.Sub or OutputRole.Mirror) && c.Y >= 0.35f,
+            RoomTestZone.Back => role is not (OutputRole.Height or OutputRole.Sub or OutputRole.Mirror) && c.Y <= -0.35f,
+            RoomTestZone.Top => role == OutputRole.Height || c.Z >= 0.45f,
+            RoomTestZone.Bottom => role == OutputRole.Sub || c.Z <= -0.45f,
+            RoomTestZone.Center => role == OutputRole.Center ||
+                                   (role != OutputRole.Mirror && MathF.Abs(c.Z) < 0.45f && MathF.Abs(c.X) <= 0.28f && c.Y >= 0.35f),
+            _ => false
+        };
+    }
+
     public static string ZoneLabel(RoomZone zone) => zone switch
     {
         RoomZone.FrontLeft => "Front L",
@@ -320,8 +380,9 @@ public static class RoomPlacementHelper
     }
 
     /// <summary>
-    /// Computes angle-aware stereo channel gains so devices placed on the left/right/rear/top
-    /// of a room reproduce their corresponding perspective of a stereo or 3D mix.
+    /// Computes angle-aware stereo channel gains so devices placed on the left or right side
+    /// reproduce ONLY their physical channel (zero bleed at |X| &gt;= 0.35), while centered devices
+    /// blend smoothly between L and R.
     /// </summary>
     public static void ComputeSpatialGains(
         OutputRole role,
@@ -344,28 +405,56 @@ public static class RoomPlacementHelper
         }
 
         var c = coordinate.Clamped();
-        var absX = MathF.Abs(c.X);
-        if (absX < 0.12f)
+        // Opposite-side speakers (|X| >= 0.35): strict channel isolation so a Left-only sound
+        // plays ONLY on Left devices and is completely silent on Right devices (and vice versa).
+        if (c.X <= -0.35f)
         {
             leftGain = 1f;
+            rightGain = 0f;
+            return;
+        }
+
+        if (c.X >= 0.35f)
+        {
+            leftGain = 0f;
             rightGain = 1f;
             return;
         }
 
-        // Smooth equal-power-ish tilt toward the physical side while retaining slight bleed
-        // so single corner speakers still sound full and natural rather than hollow.
-        var pan = c.X; // -1 (left) .. +1 (right)
-        var bleed = Math.Clamp(0.28f + (1f - absX) * 0.6f, 0.22f, 0.90f);
-        if (pan < 0f)
+        // Smooth transition zone across the center (-0.35 .. +0.35).
+        var t = (c.X + 0.35f) / 0.70f; // 0 (left) .. 0.5 (center) .. 1 (right)
+        leftGain = Math.Clamp(1f - Math.Max(0f, (t - 0.5f) * 2f), 0f, 1f);
+        rightGain = Math.Clamp(1f - Math.Max(0f, (0.5f - t) * 2f), 0f, 1f);
+    }
+
+    /// <summary>
+    /// Routes a single stereo frame (l, r) for a placed room speaker with strict Left/Right
+    /// isolation on side-placed speakers (|X| &gt;= 0.35). Returns the mono-summed signal
+    /// mirrored to both drivers of that speaker/phone.
+    /// </summary>
+    public static void RoutePlacedStereoFrame(
+        float l,
+        float r,
+        OutputRole role,
+        RoomCoordinate coordinate,
+        out float outL,
+        out float outR)
+    {
+        if (!float.IsFinite(l)) l = 0f;
+        if (!float.IsFinite(r)) r = 0f;
+
+        if (role is OutputRole.Mirror or OutputRole.BinauralHeadphones)
         {
-            leftGain = 1f;
-            rightGain = bleed;
+            outL = l;
+            outR = r;
+            return;
         }
-        else
-        {
-            leftGain = bleed;
-            rightGain = 1f;
-        }
+
+        ComputeSpatialGains(role, coordinate, out var gainL, out var gainR);
+        var gainSum = Math.Max(1f, gainL + gainR);
+        var mono = Math.Clamp((l * gainL + r * gainR) / gainSum, -1f, 1f);
+        outL = mono;
+        outR = mono;
     }
 
     /// <summary>
@@ -408,8 +497,13 @@ public static class RoomPlacementHelper
         }
 
         var isBed = BedRouter.IsMultiChannelBed(sourceChannels);
-        ComputeSpatialGains(role, coordinate, out var gainL, out var gainR);
-        var applyRoleDsp = !isBed && role is OutputRole.Center or OutputRole.Sub or OutputRole.Surround or OutputRole.Height;
+        var clampedCoord = coordinate.Clamped();
+        ComputeSpatialGains(role, clampedCoord, out var gainL, out var gainR);
+        var isSideIsolated = MathF.Abs(clampedCoord.X) >= 0.35f &&
+                             role is OutputRole.Front or OutputRole.Surround or OutputRole.Height;
+        // For side-isolated stereo speakers, NEVER run the (L-R) side-difference matrix because
+        // it leaks a pure Left signal into Right speakers at equal volume!
+        var applyRoleDsp = !isBed && !isSideIsolated && role is OutputRole.Center or OutputRole.Sub or OutputRole.Surround or OutputRole.Height;
         var activeRole = roleProcessor is not null ? roleProcessor.SyncBlock() : role;
 
         for (var f = 0; f < totalFrames; f++)
@@ -421,8 +515,18 @@ public static class RoomPlacementHelper
             if (isBed)
             {
                 BedRouter.RouteFrame(source.Slice(srcOff, sourceChannels), sourceChannels, role, dstFrame);
-                dstFrame[0] = Math.Clamp(dstFrame[0] * gainL, -1f, 1f);
-                dstFrame[1] = Math.Clamp(dstFrame[1] * gainR, -1f, 1f);
+                if (isSideIsolated)
+                {
+                    var gainSum = Math.Max(1f, gainL + gainR);
+                    var mono = Math.Clamp((dstFrame[0] * gainL + dstFrame[1] * gainR) / gainSum, -1f, 1f);
+                    dstFrame[0] = mono;
+                    dstFrame[1] = mono;
+                }
+                else
+                {
+                    dstFrame[0] = Math.Clamp(dstFrame[0] * gainL, -1f, 1f);
+                    dstFrame[1] = Math.Clamp(dstFrame[1] * gainR, -1f, 1f);
+                }
             }
             else
             {
@@ -430,36 +534,27 @@ public static class RoomPlacementHelper
                 var r = sourceChannels >= 2 ? source[srcOff + 1] : l;
                 if (!float.IsFinite(l)) l = 0f;
                 if (!float.IsFinite(r)) r = 0f;
-                dstFrame[0] = l;
-                dstFrame[1] = r;
 
-                if (applyRoleDsp && roleProcessor is not null)
+                if (isSideIsolated)
                 {
-                    roleProcessor.ProcessFrame(dstFrame, activeRole);
+                    RoutePlacedStereoFrame(l, r, role, clampedCoord, out var outL, out var outR);
+                    dstFrame[0] = outL;
+                    dstFrame[1] = outR;
                 }
+                else
+                {
+                    dstFrame[0] = l;
+                    dstFrame[1] = r;
 
-                if (role == OutputRole.Front)
-                {
-                    var monoAngle = (dstFrame[0] * gainL + dstFrame[1] * gainR) / Math.Max(1f, gainL + gainR);
-                    var blend = MathF.Abs(coordinate.Clamped().X);
-                    dstFrame[0] = Math.Clamp(dstFrame[0] * (1f - blend) + monoAngle * blend * 1.15f, -1f, 1f);
-                    dstFrame[1] = Math.Clamp(dstFrame[1] * (1f - blend) + monoAngle * blend * 1.15f, -1f, 1f);
-                }
-                else if (role is OutputRole.Surround or OutputRole.Height)
-                {
-                    // Avoid L/R phase cancellation from decorrelated (+side / -side) ambient output.
-                    var x = coordinate.Clamped().X;
-                    if (x < -0.35f)
+                    if (applyRoleDsp && roleProcessor is not null)
                     {
-                        var mono = Math.Clamp(dstFrame[0], -1f, 1f);
-                        dstFrame[0] = mono;
-                        dstFrame[1] = mono;
+                        roleProcessor.ProcessFrame(dstFrame, activeRole);
                     }
-                    else if (x > 0.35f)
+                    else if (role == OutputRole.Front)
                     {
-                        var mono = Math.Clamp(dstFrame[1], -1f, 1f);
-                        dstFrame[0] = mono;
-                        dstFrame[1] = mono;
+                        RoutePlacedStereoFrame(dstFrame[0], dstFrame[1], role, clampedCoord, out var outL, out var outR);
+                        dstFrame[0] = outL;
+                        dstFrame[1] = outR;
                     }
                 }
             }

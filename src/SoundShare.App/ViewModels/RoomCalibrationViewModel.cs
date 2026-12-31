@@ -251,6 +251,13 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         AutoTuneAllCommand = new RelayCommand(StartAutoTuneAll, () => !_isBusy && Nodes.Count > 0 && _selectedMic is not null);
         StopCommand = new RelayCommand(CancelActive, () => _isBusy);
         PingSelectedCommand = new RelayCommand(PingSelected, () => !_isBusy && _selectedNode is not null);
+        TestLeftCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Left), () => !_isBusy && Nodes.Count > 0);
+        TestRightCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Right), () => !_isBusy && Nodes.Count > 0);
+        TestFrontCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Front), () => !_isBusy && Nodes.Count > 0);
+        TestBackCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Back), () => !_isBusy && Nodes.Count > 0);
+        TestTopCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Top), () => !_isBusy && Nodes.Count > 0);
+        TestBottomCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Bottom), () => !_isBusy && Nodes.Count > 0);
+        TestCenterCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Center), () => !_isBusy && Nodes.Count > 0);
         RefreshCommand = new RelayCommand(RefreshNodes);
 
         NudgeMinus10Command = new RelayCommand(() => NudgeSelectedDelay(-10), () => _selectedNode is not null);
@@ -293,6 +300,13 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
     public RelayCommand AutoTuneAllCommand { get; }
     public RelayCommand StopCommand { get; }
     public RelayCommand PingSelectedCommand { get; }
+    public RelayCommand TestLeftCommand { get; }
+    public RelayCommand TestRightCommand { get; }
+    public RelayCommand TestFrontCommand { get; }
+    public RelayCommand TestBackCommand { get; }
+    public RelayCommand TestTopCommand { get; }
+    public RelayCommand TestBottomCommand { get; }
+    public RelayCommand TestCenterCommand { get; }
     public RelayCommand RefreshCommand { get; }
 
     public RelayCommand NudgeMinus10Command { get; }
@@ -346,6 +360,13 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
                 AutoTuneAllCommand.RaiseCanExecuteChanged();
                 StopCommand.RaiseCanExecuteChanged();
                 PingSelectedCommand.RaiseCanExecuteChanged();
+                TestLeftCommand.RaiseCanExecuteChanged();
+                TestRightCommand.RaiseCanExecuteChanged();
+                TestFrontCommand.RaiseCanExecuteChanged();
+                TestBackCommand.RaiseCanExecuteChanged();
+                TestTopCommand.RaiseCanExecuteChanged();
+                TestBottomCommand.RaiseCanExecuteChanged();
+                TestCenterCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -384,6 +405,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         if (!node.IsRelayClient)
         {
             _engine.SetSinkRole(node.RawId, node.Role);
+            _engine.SetSinkRoomPosition(node.RawId, node.X, node.Y, node.Z);
         }
         StatusText = $"Moving {node.Label} → {node.AngleSummary} ({node.RoleLabel})";
     }
@@ -473,6 +495,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         else
         {
             _engine.SetSinkRole(node.RawId, node.Role);
+            _engine.SetSinkRoomPosition(node.RawId, node.X, node.Y, node.Z);
             _engine.SetSinkDelay(node.RawId, node.DelayMs);
             _engine.SetSinkVolume(node.RawId, node.GainTrim);
         }
@@ -568,7 +591,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
             var role = OutputRoleInfo.ParseOrDefault(saved?.Role ?? devSaved?.Role);
             var delay = saved?.DelayMs ?? devSaved?.DelayMs ?? 0;
             var gain = saved?.GainTrim ?? (float)(devSaved?.Volume ?? 1.0);
-            Nodes.Add(new RoomNodeViewModel(
+            var node = new RoomNodeViewModel(
                 key,
                 dev.Id,
                 saved?.Label is { Length: > 0 } ? saved.Label : dev.Name,
@@ -578,7 +601,12 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
                 z: saved?.Z ?? 0f,
                 role: role,
                 delayMs: delay,
-                gainTrim: gain));
+                gainTrim: gain);
+            if (saved is not null)
+            {
+                _engine.SetSinkRoomPosition(dev.Id, node.X, node.Y, node.Z);
+            }
+            Nodes.Add(node);
         }
 
         // Connected Wi-Fi relay clients.
@@ -640,6 +668,52 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         }
 
         AutoTuneAllCommand.RaiseCanExecuteChanged();
+        TestLeftCommand.RaiseCanExecuteChanged();
+        TestRightCommand.RaiseCanExecuteChanged();
+        TestFrontCommand.RaiseCanExecuteChanged();
+        TestBackCommand.RaiseCanExecuteChanged();
+        TestTopCommand.RaiseCanExecuteChanged();
+        TestBottomCommand.RaiseCanExecuteChanged();
+        TestCenterCommand.RaiseCanExecuteChanged();
+    }
+
+    private async void RunZoneTest(RoomTestZone zone)
+    {
+        if (_isBusy || Nodes.Count == 0)
+        {
+            return;
+        }
+
+        CancelActive();
+        var cts = new CancellationTokenSource();
+        _activeCts = cts;
+        IsBusy = true;
+        var label = RoomPlacementHelper.TestZoneLabel(zone);
+        StatusText = $"Testing {label} — ONLY {label} device(s) should play!";
+
+        try
+        {
+            var matched = await _engine.PlayDirectionalTestToneAsync(zone, cts.Token);
+            if (!cts.IsCancellationRequested)
+            {
+                StatusText = matched == 0
+                    ? $"No device is placed at {label} yet — place one there first, then click {label} again."
+                    : $"{label} test finished ({matched} device{(matched == 1 ? "" : "s")} played). All other zones stayed silent.";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"{label} test failed: " + ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+            cts.Dispose();
+            if (ReferenceEquals(_activeCts, cts))
+            {
+                _activeCts = null;
+            }
+        }
     }
 
     private async void PingSelected()

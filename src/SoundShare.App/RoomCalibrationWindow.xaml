@@ -113,7 +113,7 @@
                         <Grid>
                             <TextBlock Text="CONNECTED DEVICES" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
                             <Button Style="{StaticResource GhostButton}" Content="↻ Refresh" HorizontalAlignment="Right"
-                                    Command="{Binding RefreshCommand}" Padding="8,3" />
+                                    Command="{Binding RefreshCommand}" Padding="8,3" ToolTip="Refresh connected devices" />
                         </Grid>
 
                         <ListBox Margin="0,8,0,0" MinHeight="64" MaxHeight="165" Background="#0AFFFFFF"
@@ -162,7 +162,25 @@
                                     ToolTip="Play a short chirp on ONLY this device to locate it in the room" />
                         </Grid>
 
-                        <TextBlock Text="QUICK CORNER / 3D POSITION" Style="{StaticResource Eyebrow}" Margin="0,14,0,6" />
+                        <TextBlock Text="3D TEST TONES (PLAYS ONLY MATCHING ZONE)" Style="{StaticResource Eyebrow}" FontSize="10" Margin="0,12,0,5" />
+                        <UniformGrid Columns="7" Margin="-2,0,-2,0">
+                            <Button Style="{StaticResource SmallButton}" Height="28" Content="L" Command="{Binding TestLeftCommand}" Margin="2" Padding="0"
+                                    ToolTip="Test LEFT side only" AutomationProperties.Name="Test Left side only" />
+                            <Button Style="{StaticResource SmallButton}" Height="28" Content="R" Command="{Binding TestRightCommand}" Margin="2" Padding="0"
+                                    ToolTip="Test RIGHT side only" AutomationProperties.Name="Test Right side only" />
+                            <Button Style="{StaticResource SmallButton}" Height="28" Content="F" Command="{Binding TestFrontCommand}" Margin="2" Padding="0"
+                                    ToolTip="Test FRONT only" AutomationProperties.Name="Test Front only" />
+                            <Button Style="{StaticResource SmallButton}" Height="28" Content="Bk" Command="{Binding TestBackCommand}" Margin="2" Padding="0"
+                                    ToolTip="Test BACK / REAR only" AutomationProperties.Name="Test Back rear only" />
+                            <Button Style="{StaticResource SmallButton}" Height="28" Content="T" Command="{Binding TestTopCommand}" Margin="2" Padding="0"
+                                    ToolTip="Test TOP / OVERHEAD only" AutomationProperties.Name="Test Top overhead only" />
+                            <Button Style="{StaticResource SmallButton}" Height="28" Content="B" Command="{Binding TestBottomCommand}" Margin="2" Padding="0"
+                                    ToolTip="Test BOTTOM / SUB only" AutomationProperties.Name="Test Bottom subwoofer only" />
+                            <Button Style="{StaticResource SmallButton}" Height="28" Content="C" Command="{Binding TestCenterCommand}" Margin="2" Padding="0"
+                                    ToolTip="Test CENTER dialogue only" AutomationProperties.Name="Test Center only" />
+                        </UniformGrid>
+
+                        <TextBlock Text="QUICK CORNER / 3D POSITION" Style="{StaticResource Eyebrow}" Margin="0,12,0,6" />
                         <UniformGrid Columns="3" Margin="-2,0,-2,0">
                             <Button Style="{StaticResource GhostButton}" Content="Front L" Command="{Binding SetFrontLeftCommand}" Margin="2" />
                             <Button Style="{StaticResource GhostButton}" Content="Center" Command="{Binding SetCenterCommand}" Margin="2" />

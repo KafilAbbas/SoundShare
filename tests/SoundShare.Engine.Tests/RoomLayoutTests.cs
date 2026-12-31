@@ -247,4 +247,93 @@ public sealed class RoomLayoutTests
         // Centered equal signal => returns false (no steering).
         Assert.False(LatencyMeasurer.TryEstimateStereoPan(chirp, chirp, 0, chirp.Length, out _));
     }
+
+    [Theory]
+    [InlineData(OutputRole.Front)]
+    [InlineData(OutputRole.Surround)]
+    [InlineData(OutputRole.Height)]
+    public void RouteClientChunk_StrictOppositeSideIsolation_SilencesOppositeSpeaker(OutputRole role)
+    {
+        const int frames = 128;
+        var leftOnly = new float[frames * 2];
+        var rightOnly = new float[frames * 2];
+        for (var i = 0; i < frames; i++)
+        {
+            leftOnly[i * 2] = 0.8f;
+            leftOnly[i * 2 + 1] = 0f;
+            rightOnly[i * 2] = 0f;
+            rightOnly[i * 2 + 1] = 0.8f;
+        }
+
+        var leftCoord = new RoomCoordinate(-0.85f, role == OutputRole.Front ? 0.7f : -0.7f, role == OutputRole.Height ? 0.8f : 0f);
+        var rightCoord = new RoomCoordinate(0.85f, role == OutputRole.Front ? 0.7f : -0.7f, role == OutputRole.Height ? 0.8f : 0f);
+        var proc = new RoleMatrixProcessor(48000, 2);
+        proc.SetRole(role);
+
+        var outLeft = new float[frames * 2];
+        var outRight = new float[frames * 2];
+
+        // Play LEFT-only audio: Left speaker plays full signal, Right speaker MUST be completely silent!
+        RoomPlacementHelper.RouteClientChunk(leftOnly, 2, role, leftCoord, outLeft, proc);
+        RoomPlacementHelper.RouteClientChunk(leftOnly, 2, role, rightCoord, outRight, proc);
+
+        Assert.True(outLeft.Max(MathF.Abs) > 0.7f, $"Expected loud output on LEFT {role}");
+        Assert.Equal(0f, outRight.Max(MathF.Abs), 5);
+
+        // Play RIGHT-only audio: Right speaker plays full signal, Left speaker MUST be completely silent!
+        RoomPlacementHelper.RouteClientChunk(rightOnly, 2, role, leftCoord, outLeft, proc);
+        RoomPlacementHelper.RouteClientChunk(rightOnly, 2, role, rightCoord, outRight, proc);
+
+        Assert.Equal(0f, outLeft.Max(MathF.Abs), 5);
+        Assert.True(outRight.Max(MathF.Abs) > 0.7f, $"Expected loud output on RIGHT {role}");
+    }
+
+    [Fact]
+    public void MatchesTestZone_IsolatesAllSevenDirectionsStrictly()
+    {
+        var (fl, flRole) = RoomPlacementHelper.Preset(RoomZone.FrontLeft);
+        var (fr, frRole) = RoomPlacementHelper.Preset(RoomZone.FrontRight);
+        var (rl, rlRole) = RoomPlacementHelper.Preset(RoomZone.RearLeft);
+        var (rr, rrRole) = RoomPlacementHelper.Preset(RoomZone.RearRight);
+        var (tl, tlRole) = RoomPlacementHelper.Preset(RoomZone.HeightLeft);
+        var (sub, subRole) = RoomPlacementHelper.Preset(RoomZone.Sub);
+        var (ctr, ctrRole) = RoomPlacementHelper.Preset(RoomZone.Center);
+        var (mir, mirRole) = RoomPlacementHelper.Preset(RoomZone.FullMirror);
+
+        // Left / Right
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Left, flRole, fl));
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Left, rlRole, rl));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Left, frRole, fr));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Left, rrRole, rr));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Left, ctrRole, ctr));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Left, subRole, sub));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Left, mirRole, mir));
+
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Right, frRole, fr));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Right, flRole, fl));
+
+        // Front / Back
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Front, flRole, fl));
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Front, ctrRole, ctr));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Front, rlRole, rl));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Front, subRole, sub));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Front, tlRole, tl));
+
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Back, rlRole, rl));
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Back, rrRole, rr));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Back, flRole, fl));
+
+        // Top / Bottom / Center
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Top, tlRole, tl));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Top, flRole, fl));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Top, subRole, sub));
+
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Bottom, subRole, sub));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Bottom, tlRole, tl));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Bottom, flRole, fl));
+
+        Assert.True(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Center, ctrRole, ctr));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Center, flRole, fl));
+        Assert.False(RoomPlacementHelper.MatchesTestZone(RoomTestZone.Center, mirRole, mir));
+    }
 }

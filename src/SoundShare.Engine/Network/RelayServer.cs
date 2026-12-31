@@ -821,6 +821,148 @@ public sealed class RelayServer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Streams a pure Left-only or Right-only test chirp through ALL connected Wi-Fi clients
+    /// using each client's active room position &amp; role routing.
+    /// </summary>
+    public Task<int> PlayStereoTestToneAsync(
+        bool isLeft,
+        float[] monoChirp,
+        int sampleRate,
+        CancellationToken token,
+        int trailingSilenceMs = 150) =>
+        PlayDirectionalTestToneAsync(isLeft ? RoomTestZone.Left : RoomTestZone.Right, monoChirp, sampleRate, token, trailingSilenceMs);
+
+    /// <summary>
+    /// Streams a directional test chirp strictly to Wi-Fi clients placed in the requested
+    /// 3D zone (Left, Right, Front, Back, Top, Bottom, Center). Non-matching devices stay silent.
+    /// </summary>
+    public async Task<int> PlayDirectionalTestToneAsync(
+        RoomTestZone zone,
+        float[] monoChirp,
+        int sampleRate,
+        CancellationToken token,
+        int trailingSilenceMs = 150)
+    {
+        var matching = _clients.Values
+            .Where(c =>
+            {
+                if (Volatile.Read(ref c.Closed) != 0)
+                {
+                    return false;
+                }
+                RoomCoordinate coord;
+                lock (c.RoleLock)
+                {
+                    coord = new RoomCoordinate(c.RoomX, c.RoomY, c.RoomZ);
+                }
+                return RoomPlacementHelper.MatchesTestZone(zone, c.Role, coord);
+            })
+            .ToList();
+
+        var targets = matching
+            .Where(c => Interlocked.CompareExchange(ref c.IsChirping, 1, 0) == 0)
+            .ToList();
+        if (targets.Count == 0 || monoChirp.Length == 0)
+        {
+            return 0;
+        }
+
+        const int chunkFrames = 480;
+        var stereo = ArrayPool<float>.Shared.Rent(chunkFrames * 2);
+        var ssarBuffer = ArrayPool<byte>.Shared.Rent(MaxPacketPayload);
+        try
+        {
+            var silenceFrames = Math.Max(0, (int)(sampleRate * (trailingSilenceMs / 1000.0)));
+            var totalFrames = monoChirp.Length + silenceFrames;
+            var sw = Stopwatch.StartNew();
+            var sentFrames = 0;
+
+            while (sentFrames < totalFrames && !token.IsCancellationRequested)
+            {
+                var frames = Math.Min(chunkFrames, totalFrames - sentFrames);
+                for (var f = 0; f < frames; f++)
+                {
+                    var idx = sentFrames + f;
+                    var sample = idx < monoChirp.Length ? monoChirp[idx] : 0f;
+                    stereo[f * 2] = sample;
+                    stereo[f * 2 + 1] = sample;
+                }
+
+                var seq = unchecked((uint)Interlocked.Increment(ref _sequence));
+                var ts = (ulong)Math.Max(0, _clock.Elapsed.TotalMicroseconds);
+
+                foreach (var session in targets)
+                {
+                    if (Volatile.Read(ref session.Closed) != 0)
+                    {
+                        continue;
+                    }
+
+                    var gain = Volatile.Read(ref session.GainTrim);
+                    float[]? scaled = null;
+                    if (MathF.Abs(gain - 1.0f) >= 0.01f)
+                    {
+                        scaled = ArrayPool<float>.Shared.Rent(frames * 2);
+                        for (var i = 0; i < frames * 2; i++)
+                        {
+                            scaled[i] = Math.Clamp(stereo[i] * gain, -1f, 1f);
+                        }
+                    }
+
+                    try
+                    {
+                        var sourceBuf = scaled ?? stereo;
+                        var ssarLen = AudioStreamServer.EncodePcm16Packet(
+                            ssarBuffer,
+                            sourceBuf.AsSpan(0, frames * 2),
+                            sourceChannels: 2,
+                            wireChannels: 2,
+                            frames,
+                            seq,
+                            ts,
+                            (uint)sampleRate,
+                            session.Role);
+                        var headerLen = ssarLen <= 125 ? 2 : ssarLen <= 65535 ? 4 : 10;
+                        var wsFrame = new byte[headerLen + ssarLen];
+                        EncodeWebSocketFrame(wsFrame, ssarBuffer.AsSpan(0, ssarLen), opcode: 0x02);
+                        session.EnqueueFrame(wsFrame);
+                    }
+                    finally
+                    {
+                        if (scaled is not null)
+                        {
+                            ArrayPool<float>.Shared.Return(scaled);
+                        }
+                    }
+                }
+
+                sentFrames += frames;
+                var targetMs = sentFrames * 1000.0 / sampleRate;
+                var waitMs = (int)Math.Floor(targetMs - sw.Elapsed.TotalMilliseconds);
+                if (waitMs >= 2)
+                {
+                    await Task.Delay(waitMs, token).ConfigureAwait(false);
+                }
+            }
+
+            return targets.Count;
+        }
+        catch (OperationCanceledException)
+        {
+            return 0;
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(stereo);
+            ArrayPool<byte>.Shared.Return(ssarBuffer);
+            foreach (var session in targets)
+            {
+                Interlocked.Exchange(ref session.IsChirping, 0);
+            }
+        }
+    }
+
     private static string SanitizeLabel(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))

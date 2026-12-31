@@ -324,7 +324,45 @@ internal sealed class SinkPipeline : IDisposable
                         _dsp.ProcessFrame(_dspFrame, dspSettings);
                         if (!_isMultiChannelBed)
                         {
-                            _roleProcessor.ProcessFrame(_dspFrame, role);
+                            var hasPos = Volatile.Read(ref _hasRoomPosition) != 0;
+                            var rx = Volatile.Read(ref _roomX);
+                            var ry = Volatile.Read(ref _roomY);
+                            var rz = Volatile.Read(ref _roomZ);
+                            var isSideIsolated = hasPos &&
+                                                 MathF.Abs(rx) >= 0.35f &&
+                                                 role is OutputRole.Front or OutputRole.Surround or OutputRole.Height;
+                            if (isSideIsolated && _outChannels >= 2)
+                            {
+                                RoomPlacementHelper.RoutePlacedStereoFrame(
+                                    _dspFrame[0],
+                                    _dspFrame[1],
+                                    role,
+                                    new RoomCoordinate(rx, ry, rz),
+                                    out var outL,
+                                    out var outR);
+                                _dspFrame[0] = outL;
+                                _dspFrame[1] = outR;
+                                for (var ch = 2; ch < _outChannels; ch++)
+                                {
+                                    _dspFrame[ch] = outL;
+                                }
+                            }
+                            else
+                            {
+                                _roleProcessor.ProcessFrame(_dspFrame, role);
+                                if (hasPos && _outChannels >= 2 && role == OutputRole.Front)
+                                {
+                                    RoomPlacementHelper.RoutePlacedStereoFrame(
+                                        _dspFrame[0],
+                                        _dspFrame[1],
+                                        role,
+                                        new RoomCoordinate(rx, ry, rz),
+                                        out var outL,
+                                        out var outR);
+                                    _dspFrame[0] = outL;
+                                    _dspFrame[1] = outR;
+                                }
+                            }
                         }
                         if (_outChannels >= 2 && !spatialSettings.IsTransparent)
                         {
@@ -463,7 +501,23 @@ internal sealed class SinkPipeline : IDisposable
 
     public void SetSpatial(SpatialSettings settings) => _spatial.SetSettings(settings);
 
+    private float _roomX;
+    private float _roomY;
+    private float _roomZ;
+    private int _hasRoomPosition;
+
     public void SetRole(OutputRole role) => _roleProcessor.SetRole(role);
+
+    public void SetRoomPosition(float x, float y, float z)
+    {
+        var c = new RoomCoordinate(x, y, z).Clamped();
+        Volatile.Write(ref _roomX, c.X);
+        Volatile.Write(ref _roomY, c.Y);
+        Volatile.Write(ref _roomZ, c.Z);
+        Volatile.Write(ref _hasRoomPosition, 1);
+    }
+
+    public void ClearRoomPosition() => Volatile.Write(ref _hasRoomPosition, 0);
 
     public void SetBypassProcessing(bool bypass) => _bypassProcessing = bypass;
 

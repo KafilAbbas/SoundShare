@@ -1164,6 +1164,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _engine.SetSinkDelay(device.Id, saved.DelayMs);
             _engine.SetSinkMuted(device.Id, saved.Muted);
             _engine.SetSinkRole(device.Id, OutputRoleInfo.ParseOrDefault(saved.Role));
+            if (_settings.RoomNodes.TryGetValue($"local:{device.Id}", out var roomSaved))
+            {
+                _engine.SetSinkRoomPosition(device.Id, roomSaved.X, roomSaved.Y, roomSaved.Z);
+            }
             _engine.SetSinkEnabled(device.Id, saved.Enabled);
         }
     }
