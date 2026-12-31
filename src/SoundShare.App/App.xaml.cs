@@ -57,6 +57,36 @@ public partial class App : Application
             return;
         }
 
+        var roomIndex = Array.IndexOf(e.Args, "--screenshot-room");
+        if (roomIndex >= 0 && roomIndex + 1 < e.Args.Length)
+        {
+            var roomPath = e.Args[roomIndex + 1];
+            var engine = new SoundShare.Engine.Audio.FanOutEngine();
+            var settings = Services.AppSettings.Load();
+            var room = new RoomCalibrationWindow(engine, settings);
+            MainWindow = room;
+            room.Show();
+
+            var roomTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+            roomTimer.Tick += (_, _) =>
+            {
+                roomTimer.Stop();
+                try
+                {
+                    SaveSnapshot(room, roomPath);
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(roomPath + ".error.txt", ex.ToString());
+                }
+                room.Close();
+                engine.Dispose();
+                Shutdown();
+            };
+            roomTimer.Start();
+            return;
+        }
+
         var checkIndex = Array.IndexOf(e.Args, "--check-default");
         if (checkIndex >= 0 && checkIndex + 1 < e.Args.Length)
         {

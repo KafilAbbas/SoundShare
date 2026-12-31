@@ -624,6 +624,9 @@ public sealed class FanOutEngine : IDisposable
     public bool SetRelayClientLabel(string clientId, string label) =>
         _relayServer.SetClientLabel(clientId, label);
 
+    public bool SetRelayClientGain(string clientId, float gain) =>
+        _relayServer.SetClientGain(clientId, gain);
+
     public bool DisconnectRelayClient(string clientId) =>
         _relayServer.DisconnectClient(clientId);
 

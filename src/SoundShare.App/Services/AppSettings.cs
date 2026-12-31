@@ -112,6 +112,7 @@ public sealed class RoomNodeSetting
     public float Z { get; set; }
     public string Role { get; set; } = nameof(OutputRole.Mirror);
     public int DelayMs { get; set; }
+    public float GainTrim { get; set; } = 1.0f;
 }
 
 public sealed class AppSettings

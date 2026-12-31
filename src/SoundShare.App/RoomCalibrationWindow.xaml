@@ -64,13 +64,26 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding StatusText}" FontSize="12" Foreground="{StaticResource DimBrush}"
-                                       VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
-                            <Button Grid.Column="1" Style="{StaticResource SmallButton}" Content="Auto-Tune All"
+                            <TextBlock Text="{Binding StatusText}" FontSize="11.5" Foreground="{StaticResource DimBrush}"
+                                       VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
+                            <Border Grid.Column="1" Background="#1C5EEAD4" CornerRadius="7" Padding="8,4" Margin="0,0,8,0"
+                                    VerticalAlignment="Center"
+                                    Visibility="{Binding HasRoomScore, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="Acoustic Room Quality Score (Before → After optimization)">
+                                <TextBlock Text="{Binding RoomScoreBadgeText}" FontSize="10.5" FontWeight="Bold"
+                                           Foreground="{StaticResource AccentBrush}" />
+                            </Border>
+                            <ToggleButton Grid.Column="2" Style="{StaticResource NeutralChipToggle}" Content="Auto-EQ"
+                                          IsChecked="{Binding AutoApplyEq, Mode=TwoWay}" Margin="0,0,6,0"
+                                          VerticalAlignment="Center"
+                                          ToolTip="Automatically apply gentle Bass / Clarity / Treble room EQ after listening" />
+                            <Button Grid.Column="3" Style="{StaticResource SmallButton}" Content="✦ Listen &amp; Optimize"
                                     Command="{Binding AutoTuneAllCommand}" Margin="0,0,6,0"
-                                    ToolTip="Play a chirp on every local &amp; Wi-Fi device, measure delay with the mic, and sync them all" />
-                            <Button Grid.Column="2" Style="{StaticResource GhostButton}" Content="Stop"
+                                    ToolTip="Listen to every device via mic, readjust distance rings &amp; angles, trim volume levels, sync delays, and tune room EQ" />
+                            <Button Grid.Column="4" Style="{StaticResource GhostButton}" Content="Stop"
                                     Command="{Binding StopCommand}" />
                         </Grid>
                     </Border>
@@ -80,11 +93,20 @@
                 <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <TextBlock Text="ROOM MICROPHONE (FOR AUTO-TUNE)" Style="{StaticResource Eyebrow}" />
-                        <ComboBox Style="{StaticResource PickerCombo}" Height="36" Margin="0,6,0,0"
+                        <ComboBox Style="{StaticResource PickerCombo}" Height="40" Margin="0,6,0,0"
                                   ItemsSource="{Binding Mics}"
                                   SelectedItem="{Binding SelectedMic, Mode=TwoWay}"
-                                  DisplayMemberPath="Name"
-                                  AutomationProperties.Name="Select room microphone" />
+                                  AutomationProperties.Name="Select room microphone">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding SpecLabel}" FontSize="10" Foreground="{StaticResource FaintBrush}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
 
                         <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,14,0,14" />
 
@@ -94,7 +116,7 @@
                                     Command="{Binding RefreshCommand}" Padding="8,3" />
                         </Grid>
 
-                        <ListBox Margin="0,8,0,0" MaxHeight="165" Background="#0AFFFFFF"
+                        <ListBox Margin="0,8,0,0" MinHeight="64" MaxHeight="165" Background="#0AFFFFFF"
                                  BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1"
                                  ItemsSource="{Binding Nodes}"
                                  SelectedItem="{Binding SelectedNode, Mode=TwoWay}">
@@ -113,7 +135,8 @@
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Label}" FontSize="12" FontWeight="SemiBold"
                                                        Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding AngleSummary}" FontSize="10" Foreground="{StaticResource FaintBrush}" />
+                                            <TextBlock Text="{Binding AcousticSummary}" FontSize="10" Foreground="{StaticResource FaintBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                         <TextBlock Grid.Column="2" Text="{Binding MeasuredText}" FontSize="11"
                                                    Foreground="{StaticResource AccentBrush2}" VerticalAlignment="Center" />
@@ -170,9 +193,21 @@
                             <Button Style="{StaticResource GhostButton}" Content="+10 ms" Command="{Binding NudgePlus10Command}" Margin="2" />
                         </UniformGrid>
 
+                        <Grid Margin="0,10,0,0">
+                            <TextBlock Text="VOLUME TRIM (DISTANCE BALANCE)" Style="{StaticResource Eyebrow}" FontSize="10" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding SelectedNode.GainTrimText}" FontSize="11.5"
+                                       FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        </Grid>
+                        <Slider x:Name="GainSlider" Style="{StaticResource ThinSlider}" Minimum="0.4" Maximum="1.4"
+                                SmallChange="0.02" LargeChange="0.1"
+                                Value="{Binding SelectedNode.GainTrim, Mode=OneWay}"
+                                ValueChanged="OnGainSliderChanged" Margin="0,4,0,4"
+                                ToolTip="Automatic inverse-distance volume balance (0.40× to 1.40×)" />
+
                         <TextBlock TextWrapping="Wrap" FontSize="10.5" Foreground="{StaticResource FaintBrush}"
-                                   LineHeight="15" Margin="0,12,0,4"
-                                   Text="Tip: drag devices anywhere on the 3D diagram (or use ▲ Top / ▼ Sub buttons). Every Wi-Fi corner receives angle-matched 3D/stereo audio automatically. Positions &amp; delays save by device name." />
+                                   LineHeight="15" Margin="0,10,0,4"
+                                   Text="Tip: Listen &amp; Optimize measures delay, loudness (distance), tone, and stereo angle (with stereo mics) to readjust rings, balance levels, sync timing, and polish EQ." />
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

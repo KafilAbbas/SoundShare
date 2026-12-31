@@ -11,11 +11,15 @@ public partial class RoomCalibrationWindow : Window
 {
     private readonly RoomCalibrationViewModel _viewModel;
     private bool _updatingSlider;
+    private bool _updatingGainSlider;
 
-    public RoomCalibrationWindow(FanOutEngine engine, AppSettings settings)
+    public RoomCalibrationWindow(
+        FanOutEngine engine,
+        AppSettings settings,
+        Action<SoundShare.Engine.Dsp.DspSettings>? onDspOptimized = null)
     {
         InitializeComponent();
-        _viewModel = new RoomCalibrationViewModel(engine, settings);
+        _viewModel = new RoomCalibrationViewModel(engine, settings, onDspOptimized);
         DataContext = _viewModel;
     }
 
@@ -59,6 +63,24 @@ public partial class RoomCalibrationWindow : Window
         finally
         {
             _updatingSlider = false;
+        }
+    }
+
+    private void OnGainSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_updatingGainSlider || !IsLoaded || (!GainSlider.IsMouseOver && !GainSlider.IsKeyboardFocusWithin))
+        {
+            return;
+        }
+
+        _updatingGainSlider = true;
+        try
+        {
+            _viewModel.ApplySelectedGain((float)e.NewValue);
+        }
+        finally
+        {
+            _updatingGainSlider = false;
         }
     }
 

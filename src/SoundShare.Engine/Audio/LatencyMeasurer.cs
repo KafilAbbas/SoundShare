@@ -14,7 +14,12 @@ public sealed record LatencyMeasurement(
     string? Error,
     double SpreadMs = 0,
     int Samples = 0,
-    bool Stable = true);
+    bool Stable = true,
+    double LowDb = 0,
+    double MidDb = 0,
+    double HighDb = 0,
+    double EstimatedPanX = 0,
+    bool HasStereoAngle = false);
 
 public sealed class LatencyMeasurer
 {
@@ -88,18 +93,24 @@ public sealed class LatencyMeasurer
             : (cluster[cluster.Count / 2 - 1].LatencyMs + cluster[cluster.Count / 2].LatencyMs) / 2.0;
         var spread = cluster[^1].LatencyMs - cluster[0].LatencyMs;
         var stable = bestCount >= 2 || (samples.Count == 1 && samples[0].Confidence >= 0.35);
+        var stereoSamples = cluster.Where(s => s.HasStereoAngle).ToList();
 
         return new LatencyMeasurement(
             renderDeviceId,
             cluster[0].DeviceName,
             median,
             samples.Max(s => s.Confidence),
-            samples.Max(s => s.Level),
+            cluster.Average(s => s.Level),
             true,
             null,
             spread,
             samples.Count,
-            stable);
+            stable,
+            cluster.Average(s => s.LowDb),
+            cluster.Average(s => s.MidDb),
+            cluster.Average(s => s.HighDb),
+            stereoSamples.Count > 0 ? stereoSamples.Average(s => s.EstimatedPanX) : 0,
+            stereoSamples.Count > 0);
     }
 
     public Task<LatencyMeasurement> MeasureOnceAsync(string renderDeviceId, string captureDeviceId, CancellationToken token, int warmUpMs = 250) =>
@@ -155,17 +166,23 @@ public sealed class LatencyMeasurer
             ? ordered[ordered.Count / 2].LatencyMs
             : (ordered[ordered.Count / 2 - 1].LatencyMs + ordered[ordered.Count / 2].LatencyMs) / 2.0;
         var spread = ordered[^1].LatencyMs - ordered[0].LatencyMs;
+        var stereoSamples = ordered.Where(s => s.HasStereoAngle).ToList();
         return new LatencyMeasurement(
             clientId,
             clientName,
             median,
             samples.Max(s => s.Confidence),
-            samples.Max(s => s.Level),
+            ordered.Average(s => s.Level),
             true,
             null,
             spread,
             samples.Count,
-            spread <= 90 || (samples.Count == 1 && samples[0].Confidence >= 0.35));
+            spread <= 90 || (samples.Count == 1 && samples[0].Confidence >= 0.35),
+            ordered.Average(s => s.LowDb),
+            ordered.Average(s => s.MidDb),
+            ordered.Average(s => s.HighDb),
+            stereoSamples.Count > 0 ? stereoSamples.Average(s => s.EstimatedPanX) : 0,
+            stereoSamples.Count > 0);
     }
 
     private static async Task<LatencyMeasurement> MeasureRelayOnceAsync(
@@ -196,6 +213,9 @@ public sealed class LatencyMeasurer
             var micFormat = capture.WaveFormat;
             var maxFrames = micFormat.SampleRate * MaxRecordingSeconds;
             var mono = new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3));
+            var isStereoMic = micFormat.Channels >= 2;
+            var left = isStereoMic ? new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3)) : null;
+            var right = isStereoMic ? new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3)) : null;
             var gate = new object();
             var capturedFrames = 0;
 
@@ -236,6 +256,11 @@ public sealed class LatencyMeasurer
                                 sum += scratch[baseIndex + channel];
                             }
                             mono.Add(sum / channels);
+                            if (left is not null && right is not null)
+                            {
+                                left.Add(scratch[baseIndex]);
+                                right.Add(scratch[baseIndex + 1]);
+                            }
                         }
                         capturedFrames += toTake;
                     }
@@ -267,12 +292,19 @@ public sealed class LatencyMeasurer
             capture.StopRecording();
 
             float[] recording;
+            float[]? recLeft = null;
+            float[]? recRight = null;
             lock (gate)
             {
                 recording = mono.ToArray();
+                if (left is not null && right is not null)
+                {
+                    recLeft = left.ToArray();
+                    recRight = right.ToArray();
+                }
             }
 
-            return Analyze(clientId, clientName, recording, micFormat.SampleRate, startFrames);
+            return Analyze(clientId, clientName, recording, micFormat.SampleRate, startFrames, recLeft, recRight);
         }
         catch (OperationCanceledException)
         {
@@ -318,6 +350,9 @@ public sealed class LatencyMeasurer
             var micFormat = capture.WaveFormat;
             var maxFrames = micFormat.SampleRate * MaxRecordingSeconds;
             var mono = new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3));
+            var isStereoMic = micFormat.Channels >= 2;
+            var left = isStereoMic ? new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3)) : null;
+            var right = isStereoMic ? new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3)) : null;
             var gate = new object();
             var capturedFrames = 0;
 
@@ -359,6 +394,11 @@ public sealed class LatencyMeasurer
                                 sum += scratch[baseIndex + channel];
                             }
                             mono.Add(sum / channels);
+                            if (left is not null && right is not null)
+                            {
+                                left.Add(scratch[baseIndex]);
+                                right.Add(scratch[baseIndex + 1]);
+                            }
                         }
                         capturedFrames += toTake;
                     }
@@ -398,12 +438,19 @@ public sealed class LatencyMeasurer
             }
 
             float[] recording;
+            float[]? recLeft = null;
+            float[]? recRight = null;
             lock (gate)
             {
                 recording = mono.ToArray();
+                if (left is not null && right is not null)
+                {
+                    recLeft = left.ToArray();
+                    recRight = right.ToArray();
+                }
             }
 
-            return Analyze(renderDeviceId, renderName, recording, micFormat.SampleRate, startFrames);
+            return Analyze(renderDeviceId, renderName, recording, micFormat.SampleRate, startFrames, recLeft, recRight);
         }
         catch (Exception ex)
         {
@@ -416,7 +463,14 @@ public sealed class LatencyMeasurer
         }
     }
 
-    internal static LatencyMeasurement Analyze(string deviceId, string deviceName, float[] recording, int micRate, int startFrames)
+    internal static LatencyMeasurement Analyze(
+        string deviceId,
+        string deviceName,
+        float[] recording,
+        int micRate,
+        int startFrames,
+        float[]? leftRecording = null,
+        float[]? rightRecording = null)
     {
         if (micRate <= 0)
         {
@@ -532,7 +586,154 @@ public sealed class LatencyMeasurer
                 "Could not identify the test tone");
         }
 
-        return new LatencyMeasurement(deviceId, deviceName, latencyMs, bestScore, bestLevel, true, null);
+        MeasureSpectralBands(rec, reference, rate, bestLag, out var lowDb, out var midDb, out var highDb);
+
+        var panX = 0.0;
+        var hasStereoAngle = false;
+        if (leftRecording is not null && rightRecording is not null && leftRecording.Length >= recording.Length && rightRecording.Length >= recording.Length)
+        {
+            var rawStart = bestLag * decimation;
+            var rawLen = reference.Length * decimation;
+            if (rawStart >= 0 && rawStart + rawLen <= Math.Min(leftRecording.Length, rightRecording.Length))
+            {
+                hasStereoAngle = TryEstimateStereoPan(leftRecording, rightRecording, rawStart, rawLen, out panX);
+            }
+        }
+
+        return new LatencyMeasurement(
+            deviceId,
+            deviceName,
+            latencyMs,
+            bestScore,
+            bestLevel,
+            true,
+            null,
+            LowDb: lowDb,
+            MidDb: midDb,
+            HighDb: highDb,
+            EstimatedPanX: panX,
+            HasStereoAngle: hasStereoAngle);
+    }
+
+    /// <summary>
+    /// Computes relative Low (300-800 Hz), Mid (800-1800 Hz), and High (1800-3500 Hz)
+    /// response in dB by comparing the received chirp window against the reference chirp.
+    /// Normalized so Mid = 0 dB (distance cancels out).
+    /// </summary>
+    internal static void MeasureSpectralBands(
+        float[] rec,
+        float[] reference,
+        double rate,
+        int startLag,
+        out double lowDb,
+        out double midDb,
+        out double highDb)
+    {
+        lowDb = 0;
+        midDb = 0;
+        highDb = 0;
+        if (rate <= 0 || startLag < 0 || startLag + reference.Length > rec.Length || reference.Length < 16)
+        {
+            return;
+        }
+
+        var fftSize = NextPowerOfTwo(reference.Length);
+        var recRe = new double[fftSize];
+        var recIm = new double[fftSize];
+        var refRe = new double[fftSize];
+        var refIm = new double[fftSize];
+
+        for (var i = 0; i < reference.Length; i++)
+        {
+            var s = rec[startLag + i];
+            recRe[i] = float.IsFinite(s) ? s : 0.0;
+            refRe[i] = reference[i];
+        }
+
+        Fft(recRe, recIm, inverse: false);
+        Fft(refRe, refIm, inverse: false);
+
+        double recLow = 0, recMid = 0, recHigh = 0;
+        double refLow = 0, refMid = 0, refHigh = 0;
+        var half = fftSize / 2;
+        var binHz = rate / fftSize;
+
+        for (var k = 1; k < half; k++)
+        {
+            var hz = k * binHz;
+            if (hz < ChirpStartHz || hz > ChirpEndHz)
+            {
+                continue;
+            }
+
+            var recPow = recRe[k] * recRe[k] + recIm[k] * recIm[k];
+            var refPow = refRe[k] * refRe[k] + refIm[k] * refIm[k];
+            if (hz < 800)
+            {
+                recLow += recPow;
+                refLow += refPow;
+            }
+            else if (hz < 1800)
+            {
+                recMid += recPow;
+                refMid += refPow;
+            }
+            else
+            {
+                recHigh += recPow;
+                refHigh += refPow;
+            }
+        }
+
+        const double eps = 1e-12;
+        var midRatio = (recMid + eps) / (refMid + eps);
+        var lowRatio = (recLow + eps) / (refLow + eps);
+        var highRatio = (recHigh + eps) / (refHigh + eps);
+
+        lowDb = Math.Clamp(10.0 * Math.Log10(Math.Max(eps, lowRatio / midRatio)), -12.0, 12.0);
+        midDb = 0.0;
+        highDb = Math.Clamp(10.0 * Math.Log10(Math.Max(eps, highRatio / midRatio)), -12.0, 12.0);
+    }
+
+    internal static bool TryEstimateStereoPan(
+        float[] left,
+        float[] right,
+        int start,
+        int length,
+        out double panX)
+    {
+        panX = 0;
+        if (length < 16 || start < 0 || start + length > left.Length || start + length > right.Length)
+        {
+            return false;
+        }
+
+        double energyL = 0;
+        double energyR = 0;
+        for (var i = 0; i < length; i++)
+        {
+            var l = left[start + i];
+            var r = right[start + i];
+            if (float.IsFinite(l)) energyL += l * (double)l;
+            if (float.IsFinite(r)) energyR += r * (double)r;
+        }
+
+        const double minEnergy = 1e-7;
+        if (energyL < minEnergy && energyR < minEnergy)
+        {
+            return false;
+        }
+
+        var ildDb = 10.0 * Math.Log10((energyR + 1e-12) / (energyL + 1e-12));
+        if (Math.Abs(ildDb) < 1.8)
+        {
+            panX = 0;
+            return false;
+        }
+
+        // Map ~9 dB L/R inter-channel level difference cleanly to full room width (-1..+1).
+        panX = Math.Clamp(ildDb / 9.0, -1.0, 1.0);
+        return true;
     }
 
     internal static float[] BuildChirp(double sampleRate, double durationMs, double startHz, double endHz)

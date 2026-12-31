@@ -26,6 +26,7 @@ public readonly record struct RelayClientInfo(
     public float RoomX { get; init; }
     public float RoomY { get; init; }
     public float RoomZ { get; init; }
+    public float GainTrim { get; init; } = 1.0f;
     public bool IsChirping { get; init; }
 }
 
@@ -111,6 +112,7 @@ public sealed class RelayServer : IDisposable
         public float RoomX;
         public float RoomY;
         public float RoomZ;
+        public float GainTrim = 1.0f;
         public volatile string? DisplayName;
         public int IsChirping;
         public readonly object RoleLock = new();
@@ -532,7 +534,9 @@ public sealed class RelayServer : IDisposable
                         continue;
                     }
 
-                    if (client.IsFullMirror)
+                    var clientGain = Volatile.Read(ref client.GainTrim);
+                    var needsGainTrim = MathF.Abs(clientGain - 1.0f) >= 0.01f;
+                    if (client.IsFullMirror && !needsGainTrim)
                     {
                         if (sharedMirrorFrame is null)
                         {
@@ -558,19 +562,41 @@ public sealed class RelayServer : IDisposable
                         clientStereoScratch ??= ArrayPool<float>.Shared.Rent(maxFramesPerPacket * 2);
                         var stereoSpan = clientStereoScratch.AsSpan(0, frames * 2);
                         var role = client.Role;
-                        RoomCoordinate coord;
-                        RoleMatrixProcessor proc;
-                        lock (client.RoleLock)
+                        if (client.IsFullMirror)
                         {
-                            coord = new RoomCoordinate(client.RoomX, client.RoomY, client.RoomZ);
-                            if (client.RoleProcessor is null || client.RoleProcessorRate != sampleRate)
+                            for (var f = 0; f < frames; f++)
                             {
-                                client.RoleProcessor = new RoleMatrixProcessor(sampleRate, 2);
-                                client.RoleProcessorRate = sampleRate;
+                                var srcOff = f * effectiveChannels;
+                                var l = frameSlice[srcOff];
+                                var r = effectiveChannels >= 2 ? frameSlice[srcOff + 1] : l;
+                                stereoSpan[f * 2] = Math.Clamp(l * clientGain, -1f, 1f);
+                                stereoSpan[f * 2 + 1] = Math.Clamp(r * clientGain, -1f, 1f);
                             }
-                            proc = client.RoleProcessor;
-                            proc.SetRole(role);
-                            RoomPlacementHelper.RouteClientChunk(rawChunkSlice, channels, role, coord, stereoSpan, proc);
+                        }
+                        else
+                        {
+                            RoomCoordinate coord;
+                            RoleMatrixProcessor proc;
+                            lock (client.RoleLock)
+                            {
+                                coord = new RoomCoordinate(client.RoomX, client.RoomY, client.RoomZ);
+                                if (client.RoleProcessor is null || client.RoleProcessorRate != sampleRate)
+                                {
+                                    client.RoleProcessor = new RoleMatrixProcessor(sampleRate, 2);
+                                    client.RoleProcessorRate = sampleRate;
+                                }
+                                proc = client.RoleProcessor;
+                                proc.SetRole(role);
+                                RoomPlacementHelper.RouteClientChunk(rawChunkSlice, channels, role, coord, stereoSpan, proc);
+                            }
+
+                            if (needsGainTrim)
+                            {
+                                for (var i = 0; i < stereoSpan.Length; i++)
+                                {
+                                    stereoSpan[i] = Math.Clamp(stereoSpan[i] * clientGain, -1f, 1f);
+                                }
+                            }
                         }
 
                         var ssarLen = AudioStreamServer.EncodePcm16Packet(
@@ -661,6 +687,20 @@ public sealed class RelayServer : IDisposable
 
         var cleaned = SanitizeLabel(label);
         session.DisplayName = string.IsNullOrEmpty(cleaned) ? null : cleaned;
+        return true;
+    }
+
+    public bool SetClientGain(string clientId, float gain)
+    {
+        if (!_clients.TryGetValue(clientId, out var session))
+        {
+            return false;
+        }
+
+        var clamped = float.IsFinite(gain)
+            ? Math.Clamp(gain, RoomPlacementHelper.MinGainTrim, RoomPlacementHelper.MaxGainTrim)
+            : 1.0f;
+        Volatile.Write(ref session.GainTrim, clamped);
         return true;
     }
 
@@ -829,6 +869,7 @@ public sealed class RelayServer : IDisposable
                     RoomX = rx,
                     RoomY = ry,
                     RoomZ = rz,
+                    GainTrim = Volatile.Read(ref c.GainTrim),
                     IsChirping = Volatile.Read(ref c.IsChirping) != 0
                 };
             })

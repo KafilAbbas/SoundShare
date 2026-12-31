@@ -2,6 +2,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using SoundShare.Engine.Audio;
 using SoundShare.Engine.Network;
 using SoundShare.Engine.Spatial;
 using Xunit;
@@ -146,6 +147,7 @@ public sealed class RoomLayoutTests
 
         Assert.True(server.SetClientSpatial(client.Id, OutputRole.Surround, -0.8f, -0.7f, 0f));
         Assert.True(server.SetClientSyncDelay(client.Id, 135));
+        Assert.True(server.SetClientGain(client.Id, 1.25f));
 
         var readBuf = new byte[512];
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -164,11 +166,85 @@ public sealed class RoomLayoutTests
         var updated = server.GetStats().Clients.Single();
         Assert.Equal(OutputRole.Surround, updated.Role);
         Assert.Equal(135, updated.SyncDelayMs);
+        Assert.Equal(1.25f, updated.GainTrim, 2);
 
         Assert.True(server.DisconnectClient(client.Id));
         Assert.False(server.DisconnectClient(client.Id));
         Assert.False(server.DisconnectClient("nonexistent"));
         Assert.Equal(0, server.ClientCount);
         Assert.Empty(server.GetStats().Clients);
+    }
+
+    [Fact]
+    public void OptimizeRoom_AlignsDelaysBalancesGainAdjustsRingsAndRecommendsEq()
+    {
+        var profiles = new[]
+        {
+            // Close loud fast speaker (thin bass, unplaced center)
+            new RoomAcousticProfile(
+                "fast", LatencyMs: 40, Level: 0.20, Confidence: 0.9,
+                LowDb: -4.0, MidDb: 0, HighDb: 0.5,
+                EstimatedPanX: -0.7, HasStereoAngle: true,
+                CurrentX: 0, CurrentY: 0, CurrentZ: 0, CurrentRole: OutputRole.Mirror),
+            // Far quiet slow phone speaker (muffled highs, unplaced center)
+            new RoomAcousticProfile(
+                "slow", LatencyMs: 140, Level: 0.05, Confidence: 0.85,
+                LowDb: -2.0, MidDb: 0, HighDb: -4.5,
+                EstimatedPanX: 0.8, HasStereoAngle: true,
+                CurrentX: 0, CurrentY: 0, CurrentZ: 0, CurrentRole: OutputRole.Mirror)
+        };
+
+        var result = RoomPlacementHelper.OptimizeRoom(profiles);
+        Assert.Equal(2, result.Nodes.Count);
+        Assert.True(result.AfterScore > result.BeforeScore);
+
+        var fast = result.Nodes.Single(n => n.Key == "fast");
+        var slow = result.Nodes.Single(n => n.Key == "slow");
+
+        // Slowest anchors at 0 ms; fast waits 100 ms.
+        Assert.Equal(0, slow.DelayMs);
+        Assert.Equal(100, fast.DelayMs);
+
+        // Far quiet speaker gets boosted relative to loud close speaker.
+        Assert.True(slow.GainTrim > fast.GainTrim);
+        Assert.True(slow.EstimatedMeters > fast.EstimatedMeters);
+
+        // Stereo mic angle placed fast on the left (-X) and slow on the right (+X).
+        Assert.True(fast.NewX < 0f);
+        Assert.True(slow.NewX > 0f);
+
+        // Outer ring for farther speaker.
+        var fastR = MathF.Sqrt(fast.NewX * fast.NewX + fast.NewY * fast.NewY);
+        var slowR = MathF.Sqrt(slow.NewX * slow.NewX + slow.NewY * slow.NewY);
+        Assert.True(slowR > fastR);
+
+        // Thin bass + muffled highs produce gentle positive Bass & Clarity/Treble recommendations.
+        Assert.True(result.RecommendedBassDb > 0f);
+        Assert.True(result.RecommendedTrebleDb > 0f);
+        Assert.True(result.RecommendedDialogueDb > 0f);
+    }
+
+    [Fact]
+    public void LatencyMeasurer_StereoPanAndSpectralBands_DetectDirectionAndTilt()
+    {
+        var chirp = LatencyMeasurer.BuildChirp(8000, 350, 300, 3500);
+        // Flat identical recording => near 0 dB across bands.
+        LatencyMeasurer.MeasureSpectralBands(chirp, chirp, 8000, 0, out var lowDb, out var midDb, out var highDb);
+        Assert.InRange(lowDb, -0.5, 0.5);
+        Assert.Equal(0.0, midDb);
+        Assert.InRange(highDb, -0.5, 0.5);
+
+        // Louder right channel => positive pan X.
+        var left = chirp.Select(s => s * 0.25f).ToArray();
+        var right = chirp.Select(s => s * 0.90f).ToArray();
+        Assert.True(LatencyMeasurer.TryEstimateStereoPan(left, right, 0, chirp.Length, out var panR));
+        Assert.True(panR > 0.5);
+
+        // Louder left channel => negative pan X.
+        Assert.True(LatencyMeasurer.TryEstimateStereoPan(right, left, 0, chirp.Length, out var panL));
+        Assert.True(panL < -0.5);
+
+        // Centered equal signal => returns false (no steering).
+        Assert.False(LatencyMeasurer.TryEstimateStereoPan(chirp, chirp, 0, chirp.Length, out _));
     }
 }

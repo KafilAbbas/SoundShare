@@ -1320,11 +1320,44 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void OpenRoomMap()
     {
-        var window = new RoomCalibrationWindow(_engine, _settings)
+        var window = new RoomCalibrationWindow(_engine, _settings, OnRoomDspOptimized)
         {
             Owner = Application.Current?.MainWindow
         };
         window.Show();
+    }
+
+    private void OnRoomDspOptimized(DspSettings updated)
+    {
+        _applyingProfile = true;
+        try
+        {
+            _dspEnabled = updated.Enabled;
+            _selectedProfile = updated.Profile;
+            _bassDb = updated.BassDb;
+            _dialogueDb = updated.DialogueDb;
+            _trebleDb = updated.TrebleDb;
+            _stereoWidth = updated.StereoWidth;
+            _nightMode = updated.NightMode;
+        }
+        finally
+        {
+            _applyingProfile = false;
+        }
+
+        Raise(nameof(DspEnabled));
+        Raise(nameof(SelectedProfile));
+        Raise(nameof(BassDb));
+        Raise(nameof(BassText));
+        Raise(nameof(DialogueDb));
+        Raise(nameof(DialogueText));
+        Raise(nameof(TrebleDb));
+        Raise(nameof(TrebleText));
+        Raise(nameof(StereoWidth));
+        Raise(nameof(StereoWidthText));
+        Raise(nameof(NightMode));
+        RaiseProfileFlags();
+        Raise(nameof(SoundNavBadgeText));
     }
 
     private void HandleVirtualAction()

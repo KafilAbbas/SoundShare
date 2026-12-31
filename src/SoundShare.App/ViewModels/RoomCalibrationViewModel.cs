@@ -16,7 +16,10 @@ public sealed class RoomNodeViewModel : ObservableObject
     private float _z;
     private OutputRole _role;
     private int _delayMs;
+    private float _gainTrim = 1.0f;
     private double? _measuredLatencyMs;
+    private double? _estimatedMeters;
+    private string _clarityNote = string.Empty;
     private string _statusText = "Ready";
     private bool _isPinging;
 
@@ -29,7 +32,8 @@ public sealed class RoomNodeViewModel : ObservableObject
         float y,
         float z,
         OutputRole role,
-        int delayMs)
+        int delayMs,
+        float gainTrim = 1.0f)
     {
         Key = key;
         RawId = rawId;
@@ -40,6 +44,7 @@ public sealed class RoomNodeViewModel : ObservableObject
         _z = z;
         _role = role;
         _delayMs = delayMs;
+        _gainTrim = Math.Clamp(gainTrim, RoomPlacementHelper.MinGainTrim, RoomPlacementHelper.MaxGainTrim);
     }
 
     public string Key { get; }
@@ -109,6 +114,70 @@ public sealed class RoomNodeViewModel : ObservableObject
         set => Set(ref _delayMs, Math.Clamp(value, 0, RoomPlacementHelper.MaxSyncDelayMs));
     }
 
+    public float GainTrim
+    {
+        get => _gainTrim;
+        set
+        {
+            var clamped = Math.Clamp(value, RoomPlacementHelper.MinGainTrim, RoomPlacementHelper.MaxGainTrim);
+            if (Set(ref _gainTrim, clamped))
+            {
+                Raise(nameof(GainTrimText));
+                Raise(nameof(AcousticSummary));
+            }
+        }
+    }
+
+    public string GainTrimText => $"{_gainTrim:0.00}×";
+
+    public double? EstimatedMeters
+    {
+        get => _estimatedMeters;
+        set
+        {
+            if (Set(ref _estimatedMeters, value))
+            {
+                Raise(nameof(DistanceText));
+                Raise(nameof(AcousticSummary));
+            }
+        }
+    }
+
+    public string DistanceText => _estimatedMeters.HasValue ? $"~{_estimatedMeters.Value:0.0} m" : "—";
+
+    public string ClarityNote
+    {
+        get => _clarityNote;
+        set
+        {
+            if (Set(ref _clarityNote, value))
+            {
+                Raise(nameof(AcousticSummary));
+            }
+        }
+    }
+
+    public string AcousticSummary
+    {
+        get
+        {
+            var parts = new List<string> { AngleSummary };
+            if (_estimatedMeters.HasValue)
+            {
+                parts.Add($"~{_estimatedMeters.Value:0.0} m");
+            }
+            if (MathF.Abs(_gainTrim - 1.0f) >= 0.02f)
+            {
+                parts.Add($"{_gainTrim:0.00}×");
+            }
+            if (!string.IsNullOrEmpty(_clarityNote))
+            {
+                parts.Add(_clarityNote);
+            }
+            return string.Join(" · ", parts);
+        }
+    }
+
     public double? MeasuredLatencyMs
     {
         get => _measuredLatencyMs;
@@ -152,6 +221,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
 {
     private readonly FanOutEngine _engine;
     private readonly AppSettings _settings;
+    private readonly Action<SoundShare.Engine.Dsp.DspSettings>? _onDspOptimized;
     private readonly LatencyMeasurer _measurer = new();
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _saveTimer;
@@ -161,12 +231,19 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
     private RoomNodeViewModel? _selectedNode;
     private AudioInputInfo? _selectedMic;
     private bool _isBusy;
-    private string _statusText = "Drag devices onto corners around you, click Ping to identify each one, or run Auto-Tune All.";
+    private bool _autoApplyEq = true;
+    private string _roomScoreBadgeText = string.Empty;
+    private bool _hasRoomScore;
+    private string _statusText = "Click Listen & Optimize to hear each speaker, auto-place distance rings, balance volume & sync delays.";
 
-    public RoomCalibrationViewModel(FanOutEngine engine, AppSettings settings)
+    public RoomCalibrationViewModel(
+        FanOutEngine engine,
+        AppSettings settings,
+        Action<SoundShare.Engine.Dsp.DspSettings>? onDspOptimized = null)
     {
         _engine = engine;
         _settings = settings;
+        _onDspOptimized = onDspOptimized;
 
         Nodes = new ObservableCollection<RoomNodeViewModel>();
         Mics = new ObservableCollection<AudioInputInfo>();
@@ -273,6 +350,24 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool AutoApplyEq
+    {
+        get => _autoApplyEq;
+        set => Set(ref _autoApplyEq, value);
+    }
+
+    public string RoomScoreBadgeText
+    {
+        get => _roomScoreBadgeText;
+        private set => Set(ref _roomScoreBadgeText, value);
+    }
+
+    public bool HasRoomScore
+    {
+        get => _hasRoomScore;
+        private set => Set(ref _hasRoomScore, value);
+    }
+
     public string StatusText
     {
         get => _statusText;
@@ -327,6 +422,18 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         ScheduleSave(_selectedNode);
     }
 
+    public void ApplySelectedGain(float gainTrim)
+    {
+        if (_selectedNode is null)
+        {
+            return;
+        }
+
+        _selectedNode.GainTrim = Math.Clamp(gainTrim, RoomPlacementHelper.MinGainTrim, RoomPlacementHelper.MaxGainTrim);
+        ApplyNodeToEngine(_selectedNode);
+        ScheduleSave(_selectedNode);
+    }
+
     private void NudgeSelectedDelay(int delta)
     {
         if (_selectedNode is null)
@@ -361,11 +468,13 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         {
             _engine.SetRelayClientSpatial(node.RawId, node.Role, node.X, node.Y, node.Z);
             _engine.SetRelayClientSyncDelay(node.RawId, node.DelayMs);
+            _engine.SetRelayClientGain(node.RawId, node.GainTrim);
         }
         else
         {
             _engine.SetSinkRole(node.RawId, node.Role);
             _engine.SetSinkDelay(node.RawId, node.DelayMs);
+            _engine.SetSinkVolume(node.RawId, node.GainTrim);
         }
     }
 
@@ -408,13 +517,15 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
             Y = node.Y,
             Z = node.Z,
             Role = node.Role.ToString(),
-            DelayMs = node.DelayMs
+            DelayMs = node.DelayMs,
+            GainTrim = node.GainTrim
         };
 
         if (!node.IsRelayClient && _settings.Devices.TryGetValue(node.RawId, out var dev))
         {
             dev.Role = node.Role.ToString();
             dev.DelayMs = node.DelayMs;
+            dev.Volume = node.GainTrim;
         }
     }
 
@@ -456,6 +567,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
             _settings.Devices.TryGetValue(dev.Id, out var devSaved);
             var role = OutputRoleInfo.ParseOrDefault(saved?.Role ?? devSaved?.Role);
             var delay = saved?.DelayMs ?? devSaved?.DelayMs ?? 0;
+            var gain = saved?.GainTrim ?? (float)(devSaved?.Volume ?? 1.0);
             Nodes.Add(new RoomNodeViewModel(
                 key,
                 dev.Id,
@@ -465,7 +577,8 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
                 y: saved?.Y ?? 0f,
                 z: saved?.Z ?? 0f,
                 role: role,
-                delayMs: delay));
+                delayMs: delay,
+                gainTrim: gain));
         }
 
         // Connected Wi-Fi relay clients.
@@ -497,7 +610,8 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
                 y: savedProfile?.Y ?? client.RoomY,
                 z: savedProfile?.Z ?? client.RoomZ,
                 role: savedProfile is not null ? OutputRoleInfo.ParseOrDefault(savedProfile.Role) : client.Role,
-                delayMs: savedProfile?.DelayMs ?? client.SyncDelayMs);
+                delayMs: savedProfile?.DelayMs ?? client.SyncDelayMs,
+                gainTrim: savedProfile?.GainTrim ?? client.GainTrim);
 
             // Auto-reapply saved profile on reconnect!
             if (savedProfile is not null)
@@ -595,7 +709,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
 
         var micId = _selectedMic.Id;
         var targets = Nodes.ToList();
-        var measured = new List<RoomNodeMeasurement>();
+        var acousticProfiles = new List<RoomAcousticProfile>();
 
         try
         {
@@ -610,8 +724,8 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
                 index++;
                 SelectedNode = node;
                 node.IsPinging = true;
-                node.StatusText = "Measuring…";
-                StatusText = $"Measuring {node.Label} ({index}/{targets.Count})… keep room quiet.";
+                node.StatusText = "Listening…";
+                StatusText = $"Listening to {node.Label} ({index}/{targets.Count})… keep room quiet.";
 
                 LatencyMeasurement result = node.IsRelayClient
                     ? await _measurer.MeasureRelayClientAsync(_engine.RelayServer, node.RawId, node.Label, micId, cts.Token)
@@ -622,7 +736,20 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
                 {
                     node.MeasuredLatencyMs = result.LatencyMs;
                     node.StatusText = $"{result.LatencyMs:0} ms";
-                    measured.Add(new RoomNodeMeasurement(node.Key, result.LatencyMs));
+                    acousticProfiles.Add(new RoomAcousticProfile(
+                        node.Key,
+                        result.LatencyMs,
+                        result.Level,
+                        result.Confidence,
+                        result.LowDb,
+                        result.MidDb,
+                        result.HighDb,
+                        result.EstimatedPanX,
+                        result.HasStereoAngle,
+                        node.X,
+                        node.Y,
+                        node.Z,
+                        node.Role));
                 }
                 else
                 {
@@ -630,21 +757,54 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
                 }
             }
 
-            if (!cts.IsCancellationRequested && measured.Count > 0)
+            if (!cts.IsCancellationRequested && acousticProfiles.Count > 0)
             {
-                var delays = RoomPlacementHelper.ComputeSyncDelays(measured);
+                var opt = RoomPlacementHelper.OptimizeRoom(acousticProfiles);
+                var byKey = opt.Nodes.ToDictionary(n => n.Key, StringComparer.Ordinal);
+
                 foreach (var node in targets)
                 {
-                    if (delays.TryGetValue(node.Key, out var d))
+                    if (!byKey.TryGetValue(node.Key, out var adj))
                     {
-                        node.DelayMs = d;
-                        ApplyNodeToEngine(node);
-                        SaveNode(node);
+                        continue;
                     }
+
+                    node.DelayMs = adj.DelayMs;
+                    node.GainTrim = adj.GainTrim;
+                    node.EstimatedMeters = adj.EstimatedMeters;
+                    node.X = adj.NewX;
+                    node.Y = adj.NewY;
+                    node.Z = adj.NewZ;
+                    node.Role = adj.NewRole;
+                    node.ClarityNote = adj.ClarityNote;
+                    ApplyNodeToEngine(node);
+                    SaveNode(node);
                 }
 
-                var slowest = measured.Max(m => m.LatencyMs);
-                StatusText = $"Auto-tuned {measured.Count}/{targets.Count} device(s)! Slowest anchor: {slowest:0} ms.";
+                if (_autoApplyEq &&
+                    (MathF.Abs(opt.RecommendedBassDb) >= 0.5f ||
+                     MathF.Abs(opt.RecommendedDialogueDb) >= 0.5f ||
+                     MathF.Abs(opt.RecommendedTrebleDb) >= 0.5f))
+                {
+                    var current = _engine.DspSettings;
+                    var updated = current with
+                    {
+                        Enabled = true,
+                        Profile = SoundShare.Engine.Dsp.AudioProfile.Custom,
+                        BassDb = opt.RecommendedBassDb,
+                        DialogueDb = opt.RecommendedDialogueDb,
+                        TrebleDb = opt.RecommendedTrebleDb
+                    };
+                    updated = updated.Clamped();
+                    _engine.SetDsp(updated);
+                    _settings.Dsp = DspProfileSettings.FromDspSettings(updated);
+                    _settings.Save();
+                    _onDspOptimized?.Invoke(updated);
+                }
+
+                RoomScoreBadgeText = $"{opt.BeforeScore} → {opt.AfterScore}";
+                HasRoomScore = true;
+                StatusText = opt.Summary;
             }
             else if (!cts.IsCancellationRequested)
             {
