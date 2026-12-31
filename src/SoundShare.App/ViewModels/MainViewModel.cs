@@ -1399,9 +1399,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (_clientRunning)
         {
             var cs = _relayClient.GetStats();
-            ClientStatusText = cs.Connected
-                ? $"{cs.StatusText} · {cs.PacketsReceived} pkts"
-                : cs.StatusText;
+            var status = cs.Connected ? $"{cs.StatusText} · {cs.PacketsReceived} pkts" : cs.StatusText;
+            if (cs.PlaybackBufferMs is double bufferMs)
+            {
+                var estimate = cs.EstimatedDelayMs is double delayMs ? $"Est. relay delay {delayMs:0} ms · " : string.Empty;
+                status += $"\n{estimate}Playback buffer {bufferMs:0} ms";
+            }
+            ClientStatusText = status;
             if (!_relayClient.IsRunning && !cs.Connected && cs.Error is not null)
             {
                 ClientRunning = false;

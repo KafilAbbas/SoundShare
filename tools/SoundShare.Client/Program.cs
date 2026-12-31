@@ -91,7 +91,9 @@ try
         if (stats.Connected && stats.PacketsReceived - lastReportedPackets >= 256)
         {
             lastReportedPackets = stats.PacketsReceived;
-            Console.WriteLine($"[LIVE] {stats.PacketsReceived} packets · {stats.SampleRate} Hz · {stats.Channels} ch · {stats.ActiveOutputs} output(s)");
+            var delay = stats.EstimatedDelayMs is double delayMs ? $" · est. relay delay {delayMs:0} ms" : string.Empty;
+            var buffer = stats.PlaybackBufferMs is double bufferMs ? $" · playback buffer {bufferMs:0} ms" : string.Empty;
+            Console.WriteLine($"[LIVE] {stats.PacketsReceived} packets · {stats.SampleRate} Hz · {stats.Channels} ch · {stats.ActiveOutputs} output(s){delay}{buffer}");
         }
 
         if (!client.IsRunning && !stats.Connected && stats.Error is not null)

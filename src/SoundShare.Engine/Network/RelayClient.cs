@@ -13,7 +13,11 @@ public readonly record struct RelayClientStats(
     int ActiveOutputs,
     int SampleRate,
     int Channels,
-    string? Error);
+    string? Error)
+{
+    public double? PlaybackBufferMs { get; init; }
+    public double? EstimatedDelayMs { get; init; }
+}
 
 /// <summary>
 /// Reusable WebSocket client that authenticates with a password-protected SoundShare
@@ -35,6 +39,9 @@ public sealed class RelayClient : IDisposable
     private int _activeOutputs;
     private int _sampleRate;
     private int _channels;
+    private double _lastPlaybackAtMs = double.NegativeInfinity;
+    private double _playbackBufferMs;
+    private double? _estimatedDelayMs;
     private int _disposed;
 
     public bool IsRunning
@@ -146,6 +153,7 @@ public sealed class RelayClient : IDisposable
     {
         lock (_gate)
         {
+            var hasPlaybackStats = _connected && _activeOutputs > 0 && RelayClock.NowMs - _lastPlaybackAtMs < 2000;
             return new RelayClientStats(
                 _connected,
                 _statusText,
@@ -154,7 +162,11 @@ public sealed class RelayClient : IDisposable
                 _activeOutputs,
                 _sampleRate,
                 _channels,
-                _error);
+                _error)
+            {
+                PlaybackBufferMs = hasPlaybackStats ? _playbackBufferMs : null,
+                EstimatedDelayMs = hasPlaybackStats ? _estimatedDelayMs : null
+            };
         }
     }
 
@@ -178,12 +190,14 @@ public sealed class RelayClient : IDisposable
                 using var ws = new ClientWebSocket();
                 ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
                 ws.Options.SetRequestHeader("X-SoundShare-Password", password);
-                await ws.ConnectAsync(new Uri(wsUrl), token).ConfigureAwait(false);
+                var endpoint = new Uri(wsUrl);
+                await ws.ConnectAsync(endpoint, token).ConfigureAwait(false);
 
                 SetState(connected: true, status: "Connected · live audio", error: null);
                 retryMs = 1000;
 
-                await ReceiveAndPlayAsync(ws, fanOutAllBluetooth, token).ConfigureAwait(false);
+                var healthUri = new UriBuilder(endpoint.Scheme == "wss" ? "https" : "http", endpoint.Host, endpoint.Port, "/health").Uri;
+                await ReceiveAndPlayAsync(ws, healthUri, fanOutAllBluetooth, token).ConfigureAwait(false);
                 if (!token.IsCancellationRequested)
                 {
                     SetState(connected: false, status: "Reconnecting…", error: null);
@@ -221,13 +235,17 @@ public sealed class RelayClient : IDisposable
         }
     }
 
-    private async Task ReceiveAndPlayAsync(ClientWebSocket ws, bool fanOutAllBluetooth, CancellationToken token)
+    private async Task ReceiveAndPlayAsync(ClientWebSocket ws, Uri healthUri, bool fanOutAllBluetooth, CancellationToken token)
     {
         var recvBuffer = new byte[MaxInboundMessageBytes];
         using var ms = new MemoryStream();
         var outputs = new List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)>();
         var activeRate = 0;
         var activeChannels = 0;
+        var lastStatsAtMs = double.NegativeInfinity;
+        var clock = new RelayClock();
+        using var clockCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var clockTask = clock.SynchronizeAsync(healthUri, clockCancellation.Token);
 
         try
         {
@@ -282,9 +300,27 @@ public sealed class RelayClient : IDisposable
                 }
 
                 var payload = ms.GetBuffer();
+                var queuedAtMs = RelayClock.NowMs;
+                var samplePlayback = outputs.Count > 0 && queuedAtMs - lastStatsAtMs >= 250;
+                var playbackBufferMs = 0.0;
                 foreach (var (buffer, _, _) in outputs)
                 {
+                    if (samplePlayback)
+                    {
+                        playbackBufferMs = Math.Max(playbackBufferMs, buffer.BufferedDuration.TotalMilliseconds);
+                    }
                     buffer.AddSamples(payload, AudioStreamServer.HeaderSize, payloadBytes);
+                }
+
+                if (samplePlayback)
+                {
+                    lastStatsAtMs = queuedAtMs;
+                    lock (_gate)
+                    {
+                        _lastPlaybackAtMs = queuedAtMs;
+                        _playbackBufferMs = playbackBufferMs;
+                        _estimatedDelayMs = clock.EstimateDelayMs(header.TimestampUs, queuedAtMs, playbackBufferMs);
+                    }
                 }
 
                 Interlocked.Increment(ref _packetsReceived);
@@ -292,7 +328,13 @@ public sealed class RelayClient : IDisposable
         }
         finally
         {
+            clockCancellation.Cancel();
             DisposeOutputs(outputs);
+            lock (_gate)
+            {
+                _lastPlaybackAtMs = double.NegativeInfinity;
+            }
+            await clockTask.ConfigureAwait(false);
         }
     }
 

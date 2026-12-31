@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +12,35 @@ namespace SoundShare.Engine.Tests;
 
 public sealed class RelayServerProtocolTests
 {
+    [Fact]
+    public void RankLanAddresses_PrefersWifiAndRoutedEthernetOverHostOnlyAdapters()
+    {
+        var addresses = RelayServer.RankLanAddresses([
+            (IPAddress.Parse("192.168.234.1"), NetworkInterfaceType.Ethernet, false),
+            (IPAddress.Parse("10.0.0.5"), NetworkInterfaceType.Ethernet, true),
+            (IPAddress.Parse("192.168.10.5"), NetworkInterfaceType.Wireless80211, false),
+            (IPAddress.Parse("192.168.0.8"), NetworkInterfaceType.Wireless80211, true)
+        ]);
+
+        Assert.Equal(["192.168.0.8", "192.168.10.5", "10.0.0.5", "192.168.234.1"], addresses);
+    }
+
+    [Fact]
+    public void RankLanAddresses_SkipsUnusableWifiAddressesAndDeduplicatesFallbacks()
+    {
+        var ethernet = IPAddress.Parse("10.0.0.5");
+        var addresses = RelayServer.RankLanAddresses([
+            (IPAddress.Parse("fe80::1"), NetworkInterfaceType.Wireless80211, true),
+            (IPAddress.Parse("169.254.0.3"), NetworkInterfaceType.Wireless80211, false),
+            (IPAddress.Loopback, NetworkInterfaceType.Wireless80211, false),
+            (IPAddress.Any, NetworkInterfaceType.Wireless80211, false),
+            (ethernet, NetworkInterfaceType.Ethernet, false),
+            (ethernet, NetworkInterfaceType.Ethernet, false)
+        ]);
+
+        Assert.Equal(["10.0.0.5"], addresses);
+    }
+
     [Fact]
     public void ComputeWebSocketAcceptKey_Rfc6455TestVector_MatchesSpec()
     {
@@ -125,7 +155,9 @@ public sealed class RelayServerProtocolTests
         Assert.Contains("SoundShare Listener", root);
 
         var health = await http.GetStringAsync($"http://127.0.0.1:{port}/health");
-        Assert.Contains("\"authRequired\":true", health);
+        using var healthDoc = JsonDocument.Parse(health);
+        Assert.True(healthDoc.RootElement.GetProperty("authRequired").GetBoolean());
+        Assert.True(healthDoc.RootElement.GetProperty("clockUs").TryGetUInt64(out _));
 
         // GET /auth is rejected with 405.
         var getAuthRes = await http.GetAsync($"http://127.0.0.1:{port}/auth");
@@ -271,6 +303,32 @@ public sealed class RelayServerProtocolTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var n = await stream.ReadAsync(buf, cts.Token);
         return Encoding.ASCII.GetString(buf, 0, n);
+    }
+}
+
+public sealed class RelayClockTests
+{
+    [Fact]
+    public void EstimateDelay_AlignsClockOriginsAndIncludesThePlaybackBuffer()
+    {
+        var clock = new RelayClock();
+        clock.RecordSample(serverClockUs: 1_000_000, sentAtMs: 45_000, receivedAtMs: 45_020);
+
+        // At client time 45,060 ms, the host clock reads 1,050 ms.
+        // The frame was captured at 1,000 ms and waits 120 ms to play.
+        Assert.Equal(170, clock.EstimateDelayMs(1_000_000, queuedAtMs: 45_060, playbackBufferMs: 120));
+    }
+
+    [Fact]
+    public void EstimateDelay_RequiresARecentClockSampleWithALowRoundTripTime()
+    {
+        var clock = new RelayClock();
+        Assert.Null(clock.EstimateDelayMs(1_000_000, queuedAtMs: 45_060, playbackBufferMs: 120));
+
+        clock.RecordSample(serverClockUs: 1_000_000, sentAtMs: 45_000, receivedAtMs: 45_020);
+        clock.RecordSample(serverClockUs: 9_000_000, sentAtMs: 45_030, receivedAtMs: 45_400);
+        Assert.Equal(170, clock.EstimateDelayMs(1_000_000, queuedAtMs: 45_060, playbackBufferMs: 120));
+        Assert.Null(clock.EstimateDelayMs(1_000_000, queuedAtMs: 55_021, playbackBufferMs: 120));
     }
 }
 

@@ -74,7 +74,8 @@ public sealed class RelayServer : IDisposable
         int SampleCount,
         int SampleRate,
         int Channels,
-        OutputRole Role);
+        OutputRole Role,
+        ulong TimestampUs);
 
     private sealed class ClientSession : IDisposable
     {
@@ -365,10 +366,12 @@ public sealed class RelayServer : IDisposable
         }
 
         var usableSamples = totalFrames * channels;
+        // The capture callback delivers a block at once. Backdate its first sample by the block duration.
+        var timestampUs = (ulong)Math.Max(0, _clock.Elapsed.TotalMicroseconds - totalFrames * 1_000_000.0 / sampleRate);
         var rented = ArrayPool<float>.Shared.Rent(usableSamples);
         samples.AsSpan(0, usableSamples).CopyTo(rented);
 
-        var chunk = new BroadcastChunk(rented, usableSamples, sampleRate, channels, role);
+        var chunk = new BroadcastChunk(rented, usableSamples, sampleRate, channels, role, timestampUs);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (queue.Writer.TryWrite(chunk))
@@ -471,12 +474,12 @@ public sealed class RelayServer : IDisposable
         try
         {
             var frameOffset = 0;
-            var timestampUs = (ulong)(_clock.Elapsed.TotalMilliseconds * 1000.0);
 
             while (frameOffset < totalFrames)
             {
                 var frames = Math.Min(maxFramesPerPacket, totalFrames - frameOffset);
                 var seq = unchecked((uint)Interlocked.Increment(ref _sequence));
+                var timestampUs = chunk.TimestampUs + (ulong)(frameOffset * 1_000_000L / sampleRate);
                 var ssarLen = AudioStreamServer.EncodePcm16Packet(
                     ssarBuffer,
                     sourceSpan.Slice(frameOffset * effectiveChannels, frames * effectiveChannels),
@@ -499,7 +502,6 @@ public sealed class RelayServer : IDisposable
                 }
 
                 frameOffset += frames;
-                timestampUs += (ulong)(frames * 1_000_000L / sampleRate);
             }
         }
         finally
@@ -550,36 +552,48 @@ public sealed class RelayServer : IDisposable
 
     public static IReadOnlyList<string> GetLocalLanAddresses()
     {
-        var results = new List<string>();
+        var candidates = new List<(IPAddress Address, NetworkInterfaceType InterfaceType, bool HasIpv4Gateway)>();
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
+                var interfaceType = ni.NetworkInterfaceType;
                 if (ni.OperationalStatus != OperationalStatus.Up ||
-                    ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                    interfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
                 {
                     continue;
                 }
 
-                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                var properties = ni.GetIPProperties();
+                var hasIpv4Gateway = properties.GatewayAddresses.Any(gateway =>
+                    gateway.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    !gateway.Address.Equals(IPAddress.Any));
+                foreach (var unicast in properties.UnicastAddresses)
                 {
-                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork &&
-                        !IPAddress.IsLoopback(ua.Address))
-                    {
-                        var text = ua.Address.ToString();
-                        if (!text.StartsWith("169.254.", StringComparison.Ordinal))
-                        {
-                            results.Add(text);
-                        }
-                    }
+                    candidates.Add((unicast.Address, interfaceType, hasIpv4Gateway));
                 }
             }
         }
-        catch
+        catch (NetworkInformationException)
         {
         }
 
-        return results;
+        return RankLanAddresses(candidates);
+    }
+
+    internal static IReadOnlyList<string> RankLanAddresses(
+        IEnumerable<(IPAddress Address, NetworkInterfaceType InterfaceType, bool HasIpv4Gateway)> candidates)
+    {
+        return candidates
+            .Where(candidate => candidate.Address.AddressFamily == AddressFamily.InterNetwork &&
+                !IPAddress.IsLoopback(candidate.Address) &&
+                !candidate.Address.Equals(IPAddress.Any) &&
+                !candidate.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+            .OrderByDescending(candidate => candidate.InterfaceType == NetworkInterfaceType.Wireless80211)
+            .ThenByDescending(candidate => candidate.HasIpv4Gateway)
+            .Select(candidate => candidate.Address.ToString())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
     }
 
     public static string GeneratePassword(int length = 8)
@@ -1033,7 +1047,9 @@ public sealed class RelayServer : IDisposable
         }
         else if (pathOnly.Equals("/health", StringComparison.OrdinalIgnoreCase))
         {
-            await WriteHttpResponseAsync(stream, "200 OK", "application/json", "{\"ok\":true,\"authRequired\":true}", token).ConfigureAwait(false);
+            var clockUs = (ulong)_clock.Elapsed.TotalMicroseconds;
+            var health = FormattableString.Invariant($"{{\"ok\":true,\"authRequired\":true,\"clockUs\":{clockUs}}}");
+            await WriteHttpResponseAsync(stream, "200 OK", "application/json", health, token).ConfigureAwait(false);
         }
         else
         {
@@ -1304,6 +1320,7 @@ public sealed class RelayServer : IDisposable
   input[type=range] { width: 100%; margin-top: 4px; accent-color: #5EEAD4; }
   .switch-row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12.5px; color: #CBD5E1; }
   .stats { margin-top: 14px; font-size: 11.5px; color: #64748B; text-align: center; }
+  .latency { margin-top: 8px; font-size: 12.5px; color: #CBD5E1; text-align: center; font-variant-numeric: tabular-nums; }
   .tuning { opacity: .65; transition: opacity .2s; }
   .tuning.live { opacity: 1; }
   .mini-btns { display: flex; gap: 6px; margin-top: 10px; }
@@ -1322,6 +1339,7 @@ public sealed class RelayServer : IDisposable
   </div>
   <div id="authErr" class="err"></div>
   <button id="toggle" class="primary">Unlock &amp; Play</button>
+  <div id="latency" class="latency" hidden title="Estimated time from host capture to the browser's audio output. Headphones and speakers can add further delay."></div>
 
   <div class="divider"></div>
   <div class="tuning" id="tuning">
@@ -1380,10 +1398,49 @@ const PREF_KEY = 'soundshare_listener_prefs_v1';
 let active = false, authRejected = false, muted = false, currentPreset = 'flat', sessionToken = null;
 let ws = null, ctx = null, bassNode = null, midNode = null, trebNode = null, compNode = null, gainNode = null;
 let nextTime = 0, pkts = 0, retryMs = 600, retryTimer = null, wakeLock = null;
+let clockSample = null, lastPlaybackAt = -Infinity, latencyTimer = null;
 
 function fmtDb(v) { v = Number(v); return Math.abs(v) < 0.05 ? '0 dB' : (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }
 function setStatus(text, color) { $('status').textContent = text; $('status').style.color = color; }
 function showError(msg) { const e = $('authErr'); e.style.display = msg ? 'block' : 'none'; e.textContent = msg || ''; }
+
+async function sampleRelayClock(socket) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2000);
+  try {
+    const sentAt = performance.now();
+    const res = await fetch('/health', { cache: 'no-store', signal: controller.signal });
+    if (!res.ok) return;
+    const { clockUs } = await res.json();
+    const receivedAt = performance.now();
+    if (ws === socket && socket.readyState === WebSocket.OPEN &&
+        Number.isSafeInteger(clockUs) && clockUs >= 0 && receivedAt - sentAt <= 250) {
+      clockSample = { offsetMs: clockUs / 1000 - (sentAt + receivedAt) / 2, receivedAt };
+    }
+  } catch {} finally { clearTimeout(timeout); }
+}
+
+function resetLatency() {
+  clearInterval(latencyTimer);
+  clockSample = null;
+  lastPlaybackAt = -Infinity;
+  $('latency').hidden = true;
+}
+
+function updateLatency(view, queuedAt, bufferMs) {
+  if (queuedAt - lastPlaybackAt < 250) return;
+  lastPlaybackAt = queuedAt;
+  let estimate = '';
+  if (clockSample && queuedAt - clockSample.receivedAt <= 10000) {
+    const timestampUs = view.getUint32(12, true) + view.getUint32(16, true) * 4294967296;
+    const outputMs = ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000;
+    const relayMs = Math.max(0, queuedAt + clockSample.offsetMs - timestampUs / 1000 + bufferMs + outputMs);
+    estimate = `Est. relay delay ${Math.round(relayMs)} ms · `;
+  }
+  const meter = $('latency');
+  meter.textContent = `${estimate}Playback buffer ${Math.round(bufferMs)} ms`;
+  meter.hidden = false;
+}
 
 function updateLabels() {
   $('volVal').textContent = $('vol').value + '%';
@@ -1494,6 +1551,7 @@ function disconnectUi(msg, color) {
   active = false;
   sessionToken = null;
   clearTimeout(retryTimer);
+  resetLatency();
   if (ws) { try { ws.close(); } catch {} ws = null; }
   if (ctx) { try { ctx.close(); } catch {} ctx = null; }
   if (wakeLock) { try { wakeLock.release(); } catch {} wakeLock = null; }
@@ -1552,16 +1610,35 @@ function connect() {
   const tok = encodeURIComponent(sessionToken);
   sessionToken = null;
   ws = new WebSocket(proto + location.host + '/ws?token=' + tok);
-  ws.binaryType = 'arraybuffer';
+  const socket = ws;
+  socket.binaryType = 'arraybuffer';
 
-  ws.onopen = () => { retryMs = 600; nextTime = 0; showError(''); setStatus('CONNECTED · LIVE', '#5EEAD4'); $('tuning').classList.add('live'); };
-  ws.onclose = () => {
+  socket.onopen = () => {
+    if (ws !== socket) return;
+    retryMs = 600;
+    nextTime = 0;
+    showError('');
+    setStatus('CONNECTED · LIVE', '#5EEAD4');
+    $('tuning').classList.add('live');
+    let nextClockSample = 0;
+    latencyTimer = setInterval(() => {
+      const now = performance.now();
+      if (now - lastPlaybackAt >= 2000) $('latency').hidden = true;
+      if (now >= nextClockSample) {
+        nextClockSample = now + 3000;
+        sampleRelayClock(socket);
+      }
+    }, 500);
+  };
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    resetLatency();
     if (!active || authRejected) { setStatus('LOCKED · PASSWORD REQUIRED', '#94A3B8'); return; }
     scheduleReconnect();
   };
-  ws.onerror = () => { try { ws.close(); } catch {} };
-  ws.onmessage = (ev) => {
-    if (!ctx || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 24) return;
+  socket.onerror = () => { try { socket.close(); } catch {} };
+  socket.onmessage = (ev) => {
+    if (ws !== socket || !ctx || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 24) return;
     const view = new DataView(ev.data);
     if (view.getUint8(0) !== 83 || view.getUint8(1) !== 83 || view.getUint8(2) !== 65 || view.getUint8(3) !== 82) return;
     const ch = view.getUint8(5);
@@ -1588,13 +1665,15 @@ function connect() {
     }
 
     const targetLead = Number($('buf').value) / 1000;
-    if (nextTime < ctx.currentTime + 0.015 || nextTime > ctx.currentTime + targetLead + 0.25) {
-      nextTime = ctx.currentTime + targetLead;
+    const currentTime = ctx.currentTime;
+    if (nextTime < currentTime + 0.015 || nextTime > currentTime + targetLead + 0.25) {
+      nextTime = currentTime + targetLead;
     }
     const src = ctx.createBufferSource();
     src.buffer = ab;
     src.connect(bassNode);
     src.start(nextTime);
+    updateLatency(view, performance.now(), (nextTime - currentTime) * 1000);
     nextTime += ab.duration;
     pkts++;
     if ((pkts & 31) === 0) $('stats').textContent = pkts + ' packets · ' + sr + ' Hz · ' + ch + ' ch';

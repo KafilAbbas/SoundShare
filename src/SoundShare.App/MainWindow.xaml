@@ -575,6 +575,7 @@
                                             AutomationProperties.Name="Connect or disconnect from relay server" />
 
                                     <TextBlock Text="{Binding ClientStatusText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
+                                               ToolTip="Relay delay is estimated from host capture to the playback queue. Windows and the audio device can add further delay."
                                                Margin="2,6,2,0" TextWrapping="Wrap" />
                                 </StackPanel>
 
