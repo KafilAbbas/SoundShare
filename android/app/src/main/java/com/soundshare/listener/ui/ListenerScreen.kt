@@ -608,9 +608,42 @@ private fun TuningCard(
                 label = "Sync / Jitter buffer",
                 valueText = "${tuning.jitterBufferMs} ms",
                 value = tuning.jitterBufferMs.toFloat(),
-                range = 40f..450f,
-                onValueChange = { onJitterBufferChanged((it / 10f).roundToInt() * 10) }
+                range = 20f..450f,
+                onValueChange = { onJitterBufferChanged((it / 5f).roundToInt() * 5) }
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(25 to "Turbo", 45 to "Low", 80 to "Bal", 160 to "Safe").forEach { (ms, label) ->
+                    FilterChip(
+                        selected = tuning.jitterBufferMs == ms,
+                        onClick = { onJitterBufferChanged(ms) },
+                        label = {
+                            Text(
+                                text = "$label $ms",
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = SoundShareSurfaceVariant,
+                            labelColor = SoundShareDim,
+                            selectedContainerColor = SoundShareAccent.copy(alpha = 0.2f),
+                            selectedLabelColor = SoundShareAccent
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = tuning.jitterBufferMs == ms,
+                            borderColor = Color.Transparent,
+                            selectedBorderColor = SoundShareAccent.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier

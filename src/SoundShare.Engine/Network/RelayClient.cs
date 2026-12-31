@@ -26,7 +26,13 @@ public readonly record struct RelayClientStats(
 /// </summary>
 public sealed class RelayClient : IDisposable
 {
+    public const int DefaultTargetBufferMs = 40;
+    public const int MinTargetBufferMs = 20;
+    public const int MaxTargetBufferMs = 250;
+
     private const int MaxInboundMessageBytes = AudioStreamServer.MaxPacketBytes * 2;
+    private const int SharedOutputLatencyMs = 15;
+    private const int BluetoothOutputLatencyMs = 25;
 
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
@@ -98,7 +104,7 @@ public sealed class RelayClient : IDisposable
         throw new ArgumentException($"Invalid server address: '{hostOrUrl}'.", nameof(hostOrUrl));
     }
 
-    public void Start(string hostOrUrl, int port, string password, bool fanOutAllBluetooth = false)
+    public void Start(string hostOrUrl, int port, string password, bool fanOutAllBluetooth = false, int targetLatencyMs = DefaultTargetBufferMs)
     {
         var trimmedPwd = password?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(trimmedPwd))
@@ -106,6 +112,7 @@ public sealed class RelayClient : IDisposable
             throw new ArgumentException("Server password is required.", nameof(password));
         }
 
+        var clampedTargetMs = Math.Clamp(targetLatencyMs, MinTargetBufferMs, MaxTargetBufferMs);
         var wsUrl = NormalizeWebSocketUrl(hostOrUrl, port);
         Stop();
 
@@ -122,7 +129,7 @@ public sealed class RelayClient : IDisposable
             _sampleRate = 0;
             _channels = 0;
             _statusText = "Connecting…";
-            _runTask = Task.Run(() => RunLoopAsync(wsUrl, trimmedPwd, fanOutAllBluetooth, cts.Token));
+            _runTask = Task.Run(() => RunLoopAsync(wsUrl, trimmedPwd, fanOutAllBluetooth, clampedTargetMs, cts.Token));
         }
     }
 
@@ -180,7 +187,7 @@ public sealed class RelayClient : IDisposable
         Stop();
     }
 
-    private async Task RunLoopAsync(string wsUrl, string password, bool fanOutAllBluetooth, CancellationToken token)
+    private async Task RunLoopAsync(string wsUrl, string password, bool fanOutAllBluetooth, int targetLatencyMs, CancellationToken token)
     {
         var retryMs = 1000;
         while (!token.IsCancellationRequested)
@@ -197,7 +204,7 @@ public sealed class RelayClient : IDisposable
                 retryMs = 1000;
 
                 var healthUri = new UriBuilder(endpoint.Scheme == "wss" ? "https" : "http", endpoint.Host, endpoint.Port, "/health").Uri;
-                await ReceiveAndPlayAsync(ws, healthUri, fanOutAllBluetooth, token).ConfigureAwait(false);
+                await ReceiveAndPlayAsync(ws, healthUri, fanOutAllBluetooth, targetLatencyMs, token).ConfigureAwait(false);
                 if (!token.IsCancellationRequested)
                 {
                     SetState(connected: false, status: "Reconnecting…", error: null);
@@ -235,13 +242,17 @@ public sealed class RelayClient : IDisposable
         }
     }
 
-    private async Task ReceiveAndPlayAsync(ClientWebSocket ws, Uri healthUri, bool fanOutAllBluetooth, CancellationToken token)
+    private async Task ReceiveAndPlayAsync(ClientWebSocket ws, Uri healthUri, bool fanOutAllBluetooth, int targetLatencyMs, CancellationToken token)
     {
         var recvBuffer = new byte[MaxInboundMessageBytes];
+        var discardBuffer = new byte[8192];
         using var ms = new MemoryStream();
         var outputs = new List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)>();
         var activeRate = 0;
         var activeChannels = 0;
+        var blockAlign = 4;
+        var targetBytes = 0;
+        var maxBytes = 0;
         var lastStatsAtMs = double.NegativeInfinity;
         var clock = new RelayClock();
         using var clockCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -290,7 +301,10 @@ public sealed class RelayClient : IDisposable
                     DisposeOutputs(outputs);
                     activeRate = (int)header.SampleRate;
                     activeChannels = header.Channels;
-                    outputs = CreateOutputs(new WaveFormat(activeRate, 16, activeChannels), fanOutAllBluetooth);
+                    blockAlign = activeChannels * 2;
+                    targetBytes = (activeRate * blockAlign * targetLatencyMs) / 1000;
+                    maxBytes = (activeRate * blockAlign * (targetLatencyMs + 35)) / 1000;
+                    outputs = CreateOutputs(new WaveFormat(activeRate, 16, activeChannels), fanOutAllBluetooth, targetLatencyMs);
                     lock (_gate)
                     {
                         _sampleRate = activeRate;
@@ -305,6 +319,24 @@ public sealed class RelayClient : IDisposable
                 var playbackBufferMs = 0.0;
                 foreach (var (buffer, _, _) in outputs)
                 {
+                    // Smoothly trim only excess bytes (frame-aligned) so audio snaps back without silence gaps.
+                    var excess = ComputeExcessTrimBytes(buffer.BufferedBytes, targetBytes, maxBytes, blockAlign);
+                    while (excess > 0)
+                    {
+                        var step = Math.Min(excess, discardBuffer.Length);
+                        step -= step % blockAlign;
+                        if (step <= 0)
+                        {
+                            break;
+                        }
+                        var read = buffer.Read(discardBuffer, 0, step);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+                        excess -= read;
+                    }
+
                     if (samplePlayback)
                     {
                         playbackBufferMs = Math.Max(playbackBufferMs, buffer.BufferedDuration.TotalMilliseconds);
@@ -352,18 +384,31 @@ public sealed class RelayClient : IDisposable
         }
     }
 
-    private static List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)> CreateOutputs(WaveFormat format, bool fanOutAllBluetooth)
+    internal static int ComputeExcessTrimBytes(int bufferedBytes, int targetBytes, int maxBytes, int blockAlign)
+    {
+        if (blockAlign <= 0 || bufferedBytes <= maxBytes || bufferedBytes <= targetBytes)
+        {
+            return 0;
+        }
+
+        var excess = bufferedBytes - targetBytes;
+        return excess - (excess % blockAlign);
+    }
+
+    private static List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)> CreateOutputs(WaveFormat format, bool fanOutAllBluetooth, int targetLatencyMs)
     {
         var list = new List<(BufferedWaveProvider, WasapiOut, MMDevice?)>();
+        var maxBufferMs = Math.Clamp(targetLatencyMs * 2 + 20, 80, 500);
 
         if (!fanOutAllBluetooth)
         {
             var buffer = new BufferedWaveProvider(format)
             {
-                BufferDuration = TimeSpan.FromMilliseconds(250),
+                BufferDuration = TimeSpan.FromMilliseconds(maxBufferMs),
                 DiscardOnBufferOverflow = true
             };
-            var player = new WasapiOut(AudioClientShareMode.Shared, 30);
+            // Event-driven WASAPI shared mode avoids timer-polling jitter.
+            var player = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, latency: SharedOutputLatencyMs);
             try
             {
                 player.Init(buffer);
@@ -398,10 +443,10 @@ public sealed class RelayClient : IDisposable
             {
                 var buffer = new BufferedWaveProvider(format)
                 {
-                    BufferDuration = TimeSpan.FromMilliseconds(250),
+                    BufferDuration = TimeSpan.FromMilliseconds(maxBufferMs),
                     DiscardOnBufferOverflow = true
                 };
-                player = new WasapiOut(device, AudioClientShareMode.Shared, false, 40);
+                player = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: BluetoothOutputLatencyMs);
                 player.Init(buffer);
                 player.Play();
                 list.Add((buffer, player, device));

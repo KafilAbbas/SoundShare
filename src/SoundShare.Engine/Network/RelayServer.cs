@@ -49,8 +49,8 @@ public sealed class RelayServer : IDisposable
     private const int MaxSessionTokens = 128;
     private const int MaxFailedAuthAttempts = 5;
     private const int PasswordHashIterations = 100_000;
-    private const int ClientQueueCapacity = 10;
-    private const int EncodeQueueCapacity = 16;
+    private const int ClientQueueCapacity = 3;
+    private const int EncodeQueueCapacity = 3;
     private const int MaxHeaderBytes = 4096;
     private const int MaxClientFramePayload = 1024;
     private const int MaxPacketPayload = AudioStreamServer.MaxPacketBytes;
@@ -99,6 +99,8 @@ public sealed class RelayServer : IDisposable
         {
             Tcp = tcp;
             Tcp.NoDelay = true;
+            // Cap OS TCP send buffer (~8 KB) so Wi-Fi stalls cannot hoard stale PCM.
+            Tcp.SendBufferSize = 8 * 1024;
             Stream = tcp.GetStream();
             RemoteEndPoint = tcp.Client.RemoteEndPoint?.ToString() ?? "unknown";
         }
@@ -1368,8 +1370,14 @@ public sealed class RelayServer : IDisposable
     <div class="row"><span>Stereo Width</span><span class="val" id="widthVal">100%</span></div>
     <input id="width" type="range" min="0" max="200" step="5" value="100">
 
-    <div class="row"><span>Sync / Jitter buffer</span><span class="val" id="bufVal">120 ms</span></div>
-    <input id="buf" type="range" min="40" max="450" step="10" value="120">
+    <div class="row"><span>Sync / Jitter buffer</span><span class="val" id="bufVal">40 ms</span></div>
+    <input id="buf" type="range" min="20" max="450" step="5" value="40">
+    <div class="lat-chips" id="latChips" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:6px;">
+      <button class="chip" data-buf="25" type="button">Turbo 25</button>
+      <button class="chip" data-buf="45" type="button">Low 45</button>
+      <button class="chip" data-buf="80" type="button">Bal 80</button>
+      <button class="chip" data-buf="160" type="button">Safe 160</button>
+    </div>
 
     <div class="switch-row">
       <span>Night mode (compress loud peaks)</span>
@@ -1398,6 +1406,7 @@ const PREF_KEY = 'soundshare_listener_prefs_v1';
 let active = false, authRejected = false, muted = false, currentPreset = 'flat', sessionToken = null;
 let ws = null, ctx = null, bassNode = null, midNode = null, trebNode = null, compNode = null, gainNode = null;
 let nextTime = 0, pkts = 0, retryMs = 600, retryTimer = null, wakeLock = null;
+let targetLeadSec = 0.04, widthFactor = 1.0;
 let clockSample = null, lastPlaybackAt = -Infinity, latencyTimer = null;
 
 function fmtDb(v) { v = Number(v); return Math.abs(v) < 0.05 ? '0 dB' : (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }
@@ -1443,6 +1452,8 @@ function updateLatency(view, queuedAt, bufferMs) {
 }
 
 function updateLabels() {
+  targetLeadSec = Number($('buf').value) / 1000;
+  widthFactor = Number($('width').value) / 100;
   $('volVal').textContent = $('vol').value + '%';
   $('bassVal').textContent = fmtDb($('bass').value);
   $('midVal').textContent = fmtDb($('mid').value);
@@ -1451,6 +1462,8 @@ function updateLabels() {
   $('bufVal').textContent = $('buf').value + ' ms';
   $('muteBtn').textContent = muted ? 'Unmute' : 'Mute';
   document.querySelectorAll('#presets .chip').forEach(b => b.classList.toggle('active', b.dataset.preset === currentPreset));
+  const curBuf = Number($('buf').value);
+  document.querySelectorAll('#latChips .chip').forEach(b => b.classList.toggle('active', Number(b.dataset.buf) === curBuf));
 }
 
 function savePrefs() {
@@ -1507,6 +1520,14 @@ document.querySelectorAll('#presets .chip').forEach(btn => {
   };
 });
 
+document.querySelectorAll('#latChips .chip').forEach(btn => {
+  btn.onclick = () => {
+    $('buf').value = btn.dataset.buf;
+    if (ctx) nextTime = ctx.currentTime + Number(btn.dataset.buf) / 1000;
+    updateLabels(); savePrefs();
+  };
+});
+
 ['bass', 'mid', 'treb', 'width'].forEach(id => {
   $(id).oninput = () => { currentPreset = 'custom'; updateLabels(); applyAudioNodes(); savePrefs(); };
 });
@@ -1517,7 +1538,7 @@ $('muteBtn').onclick = () => { muted = !muted; updateLabels(); applyAudioNodes()
 $('resetBtn').onclick = () => {
   currentPreset = 'flat'; muted = false;
   $('vol').value = 100; $('bass').value = 0; $('mid').value = 0;
-  $('treb').value = 0; $('width').value = 100; $('buf').value = 120; $('night').checked = false;
+  $('treb').value = 0; $('width').value = 100; $('buf').value = 40; $('night').checked = false;
   updateLabels(); applyAudioNodes(); savePrefs();
 };
 
@@ -1532,7 +1553,9 @@ async function requestWake() {
 }
 
 function buildAudioGraph() {
-  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  try { ctx = new AudioCtx({ latencyHint: 'interactive' }); }
+  catch { ctx = new AudioCtx(); }
   bassNode = ctx.createBiquadFilter(); bassNode.type = 'lowshelf'; bassNode.frequency.value = 100;
   midNode = ctx.createBiquadFilter(); midNode.type = 'peaking'; midNode.frequency.value = 2200; midNode.Q.value = 1.1;
   trebNode = ctx.createBiquadFilter(); trebNode.type = 'highshelf'; trebNode.frequency.value = 8000;
@@ -1647,7 +1670,6 @@ function connect() {
     if (ch < 1 || frames < 1 || sr < 8000 || ev.data.byteLength < 24 + frames * ch * 2) return;
 
     const ab = ctx.createBuffer(ch, frames, sr);
-    const widthFactor = Number($('width').value) / 100;
     if (ch === 2 && Math.abs(widthFactor - 1) > 0.01) {
       const dstL = ab.getChannelData(0), dstR = ab.getChannelData(1);
       for (let f = 0; f < frames; f++) {
@@ -1664,10 +1686,9 @@ function connect() {
       }
     }
 
-    const targetLead = Number($('buf').value) / 1000;
     const currentTime = ctx.currentTime;
-    if (nextTime < currentTime + 0.015 || nextTime > currentTime + targetLead + 0.25) {
-      nextTime = currentTime + targetLead;
+    if (nextTime < currentTime + 0.005 || nextTime > currentTime + targetLeadSec + 0.035) {
+      nextTime = currentTime + targetLeadSec;
     }
     const src = ctx.createBufferSource();
     src.buffer = ab;

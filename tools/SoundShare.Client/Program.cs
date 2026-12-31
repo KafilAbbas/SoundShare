@@ -1,9 +1,10 @@
 using SoundShare.Engine.Network;
 
-// Usage: SoundShare.Client.exe [ws://192.168.1.42:48200/ws] [--password secret] [--all-bt]
+// Usage: SoundShare.Client.exe [ws://192.168.1.42:48200/ws] [--password secret] [--all-bt] [--latency 40]
 string target = string.Empty;
 string? password = null;
 var allBluetooth = false;
+var latencyMs = RelayClient.DefaultTargetBufferMs;
 
 for (var i = 0; i < args.Length; i++)
 {
@@ -12,6 +13,12 @@ for (var i = 0; i < args.Length; i++)
         i + 1 < args.Length)
     {
         password = args[++i];
+    }
+    else if (args[i].Equals("--latency", StringComparison.OrdinalIgnoreCase) &&
+             i + 1 < args.Length &&
+             int.TryParse(args[++i], out var parsedLatency))
+    {
+        latencyMs = Math.Clamp(parsedLatency, RelayClient.MinTargetBufferMs, RelayClient.MaxTargetBufferMs);
     }
     else if (args[i].Equals("--all-bt", StringComparison.OrdinalIgnoreCase))
     {
@@ -71,7 +78,8 @@ Console.WriteLine(allBluetooth
     : "Mode: play to this PC's default audio output.");
 
 using var client = new RelayClient();
-client.Start(normalizedUrl, RelayServer.DefaultPort, password, allBluetooth);
+Console.WriteLine($"Target buffer: {latencyMs} ms (event-driven WASAPI shared mode)");
+client.Start(normalizedUrl, RelayServer.DefaultPort, password, allBluetooth, latencyMs);
 
 var lastStatus = string.Empty;
 var lastReportedPackets = 0L;

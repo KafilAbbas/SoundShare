@@ -18,13 +18,13 @@ class AudioTrackPlayer {
     @Synchronized
     fun write(samples: ShortArray, sampleCount: Int, sampleRateHz: Int, channels: Int, targetBufferMs: Int): Boolean {
         if (sampleCount <= 0 || sampleRateHz <= 0 || channels <= 0) return false
-        val clampedBufferMs = targetBufferMs.coerceIn(40, 450)
+        val clampedBufferMs = targetBufferMs.coerceIn(20, 450)
         val outChannels = if (channels == 1) 1 else 2
 
         if (track == null ||
             currentSampleRate != sampleRateHz ||
             currentChannels != outChannels ||
-            kotlin.math.abs(currentBufferMs - clampedBufferMs) >= 20
+            kotlin.math.abs(currentBufferMs - clampedBufferMs) >= 10
         ) {
             recreateTrack(sampleRateHz, outChannels, clampedBufferMs)
         }

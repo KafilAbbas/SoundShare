@@ -28,7 +28,7 @@ data class AudioTuningSettings(
     val dialogueDb: Float = 0f,
     val trebleDb: Float = 0f,
     val stereoWidthPct: Int = 100,
-    val jitterBufferMs: Int = 120,
+    val jitterBufferMs: Int = 40,
     val nightMode: Boolean = false,
     val muted: Boolean = false
 ) {
@@ -38,7 +38,7 @@ data class AudioTuningSettings(
         dialogueDb = if (dialogueDb.isFinite()) dialogueDb.coerceIn(-6f, 12f) else 0f,
         trebleDb = if (trebleDb.isFinite()) trebleDb.coerceIn(-12f, 12f) else 0f,
         stereoWidthPct = stereoWidthPct.coerceIn(0, 200),
-        jitterBufferMs = jitterBufferMs.coerceIn(40, 450)
+        jitterBufferMs = jitterBufferMs.coerceIn(20, 450)
     )
 
     companion object {

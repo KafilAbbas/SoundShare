@@ -53,7 +53,7 @@ class RelayStreamClient(
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(5, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
+        .pingInterval(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
 ) {
@@ -257,6 +257,7 @@ class RelayStreamClient(
 
             var pcmScratch = ShortArray(2048)
             var stereoScratch = ShortArray(2048)
+            var audioPriorityApplied = false
 
             _state.update {
                 it.copy(
@@ -283,6 +284,12 @@ class RelayStreamClient(
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                         if (pausedByFocus.get()) return
+                        if (!audioPriorityApplied) {
+                            audioPriorityApplied = true
+                            runCatching {
+                                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                            }
+                        }
                         if (bytes.size > SsarPacketParser.MAX_PACKET_BYTES * 2) {
                             droppedPackets.incrementAndGet()
                             return

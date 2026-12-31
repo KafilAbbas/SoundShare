@@ -339,4 +339,24 @@ public sealed class BluetoothLimitTests
     {
         Assert.Equal(4, FanOutEngine.MaxDirectBluetoothOutputs);
     }
+
+    [Fact]
+    public void ComputeExcessTrimBytes_TrimsFrameAlignedOnlyAboveThreshold()
+    {
+        // Within threshold -> no trim.
+        Assert.Equal(0, RelayClient.ComputeExcessTrimBytes(bufferedBytes: 12000, targetBytes: 7680, maxBytes: 14400, blockAlign: 4));
+
+        // Above threshold -> trim excess aligned down to stereo 16-bit frame (4 bytes).
+        Assert.Equal(12320, RelayClient.ComputeExcessTrimBytes(bufferedBytes: 20002, targetBytes: 7680, maxBytes: 14400, blockAlign: 4));
+    }
+
+    [Fact]
+    public void BuildPlayerHtml_IncludesInteractiveLatencyHintAndQuickModes()
+    {
+        var html = RelayServer.BuildPlayerHtml();
+        Assert.Contains("latencyHint: 'interactive'", html);
+        Assert.Contains("data-buf=\"25\"", html);
+        Assert.Contains("data-buf=\"45\"", html);
+        Assert.Contains("targetLeadSec", html);
+    }
 }
