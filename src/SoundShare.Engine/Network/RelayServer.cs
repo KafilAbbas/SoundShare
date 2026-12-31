@@ -88,7 +88,10 @@ public sealed class RelayServer : IDisposable
         int SampleRate,
         int Channels,
         OutputRole Role,
-        ulong TimestampUs);
+        ulong TimestampUs,
+        bool IsRoomClick,
+        string? ClickClientId,
+        IReadOnlySet<string>? ClickClients);
 
     private sealed class ClientSession : IDisposable
     {
@@ -108,6 +111,8 @@ public sealed class RelayServer : IDisposable
         public long DroppedPackets;
         public int Closed;
         public int SyncDelayMs;
+        public volatile bool AppliesClientSyncDelay;
+        public RelaySyncDelay? HostSyncDelay;
         public int RoleValue = (int)OutputRole.Mirror;
         public float RoomX;
         public float RoomY;
@@ -386,7 +391,15 @@ public sealed class RelayServer : IDisposable
     /// Enqueues float PCM samples onto the background relay encoder without blocking
     /// or performing packet quantization / WebSocket framing on the real-time audio thread.
     /// </summary>
-    public void BroadcastFloatSamples(float[] samples, int sampleCount, int sampleRate, int channels, OutputRole role = OutputRole.Mirror)
+    public void BroadcastFloatSamples(float[] samples, int sampleCount, int sampleRate, int channels, OutputRole role = OutputRole.Mirror) =>
+        QueueSamples(samples, sampleCount, sampleRate, channels, role, isRoomClick: false, null, null);
+
+    internal void BroadcastRoomClickSamples(float[] samples, int sampleCount, int sampleRate, int channels,
+        string? clickClientId, IReadOnlySet<string>? clickClients) =>
+        QueueSamples(samples, sampleCount, sampleRate, channels, OutputRole.Mirror, isRoomClick: true, clickClientId, clickClients);
+
+    private void QueueSamples(float[] samples, int sampleCount, int sampleRate, int channels, OutputRole role,
+        bool isRoomClick, string? clickClientId, IReadOnlySet<string>? clickClients)
     {
         if (Volatile.Read(ref _clientCount) <= 0 || sampleCount <= 0 || sampleRate <= 0 || channels <= 0)
         {
@@ -412,7 +425,8 @@ public sealed class RelayServer : IDisposable
         var rented = ArrayPool<float>.Shared.Rent(usableSamples);
         samples.AsSpan(0, usableSamples).CopyTo(rented);
 
-        var chunk = new BroadcastChunk(rented, usableSamples, sampleRate, channels, role, timestampUs);
+        var chunk = new BroadcastChunk(rented, usableSamples, sampleRate, channels, role, timestampUs,
+            isRoomClick, clickClientId, clickClients);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (queue.Writer.TryWrite(chunk))
@@ -536,7 +550,8 @@ public sealed class RelayServer : IDisposable
 
                     var clientGain = Volatile.Read(ref client.GainTrim);
                     var needsGainTrim = MathF.Abs(clientGain - 1.0f) >= 0.01f;
-                    if (client.IsFullMirror && !needsGainTrim)
+                    var hostDelay = client.AppliesClientSyncDelay ? 0 : Volatile.Read(ref client.SyncDelayMs);
+                    if (!chunk.IsRoomClick && client.IsFullMirror && !needsGainTrim && hostDelay == 0 && client.HostSyncDelay is null)
                     {
                         if (sharedMirrorFrame is null)
                         {
@@ -562,7 +577,18 @@ public sealed class RelayServer : IDisposable
                         clientStereoScratch ??= ArrayPool<float>.Shared.Rent(maxFramesPerPacket * 2);
                         var stereoSpan = clientStereoScratch.AsSpan(0, frames * 2);
                         var role = client.Role;
-                        if (client.IsFullMirror)
+                        if (chunk.IsRoomClick)
+                        {
+                            var audible = client.Id == chunk.ClickClientId || chunk.ClickClients?.Contains(client.Id) == true;
+                            for (var f = 0; f < frames; f++)
+                            {
+                                var value = audible ? rawChunkSlice[f * channels] * clientGain : 0f;
+                                stereoSpan[f * 2] = value;
+                                stereoSpan[f * 2 + 1] = value;
+                            }
+                            role = OutputRole.Mirror;
+                        }
+                        else if (client.IsFullMirror)
                         {
                             for (var f = 0; f < frames; f++)
                             {
@@ -597,6 +623,15 @@ public sealed class RelayServer : IDisposable
                                     stereoSpan[i] = Math.Clamp(stereoSpan[i] * clientGain, -1f, 1f);
                                 }
                             }
+                        }
+
+                        if (hostDelay > 0 && client.HostSyncDelay?.SampleRate != sampleRate)
+                        {
+                            client.HostSyncDelay = new RelaySyncDelay(sampleRate);
+                        }
+                        if (client.HostSyncDelay?.SampleRate == sampleRate)
+                        {
+                            client.HostSyncDelay.Process(stereoSpan, hostDelay);
                         }
 
                         var ssarLen = AudioStreamServer.EncodePcm16Packet(
@@ -1693,6 +1728,8 @@ public sealed class RelayServer : IDisposable
                 root.TryGetProperty("name", out var nameProp) &&
                 nameProp.ValueKind == JsonValueKind.String)
             {
+                // The browser listener handles the sync control on its own playback clock.
+                session.AppliesClientSyncDelay = true;
                 var cleaned = SanitizeLabel(nameProp.GetString());
                 if (!string.IsNullOrEmpty(cleaned))
                 {

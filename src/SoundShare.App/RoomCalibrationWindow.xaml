@@ -92,7 +92,7 @@
                 <!-- Right: Controls & Device List -->
                 <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
-                        <TextBlock Text="ROOM MICROPHONE (FOR AUTO-TUNE)" Style="{StaticResource Eyebrow}" />
+                        <TextBlock Text="ROOM MICROPHONE" Style="{StaticResource Eyebrow}" />
                         <ComboBox Style="{StaticResource PickerCombo}" Height="40" Margin="0,6,0,0"
                                   ItemsSource="{Binding Mics}"
                                   SelectedItem="{Binding SelectedMic, Mode=TwoWay}"
@@ -179,6 +179,9 @@
                             <Button Style="{StaticResource SmallButton}" Height="28" Content="C" Command="{Binding TestCenterCommand}" Margin="2" Padding="0"
                                     ToolTip="Test CENTER dialogue only" AutomationProperties.Name="Test Center only" />
                         </UniformGrid>
+                        <Button Style="{StaticResource SmallButton}" Content="Auto-sync clicks" Margin="0,6,0,0"
+                                HorizontalAlignment="Left" Command="{Binding AutoSyncClicksCommand}"
+                                ToolTip="With sharing active, measure clicks at the room microphone, correct device delays, and verify alignment." />
 
                         <TextBlock Text="QUICK CORNER / 3D POSITION" Style="{StaticResource Eyebrow}" Margin="0,12,0,6" />
                         <UniformGrid Columns="3" Margin="-2,0,-2,0">

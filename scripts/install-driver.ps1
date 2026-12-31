@@ -1,10 +1,20 @@
-#requires -RunAsAdministrator
 param(
     [string]$CertSubject = "CN=SoundShare Dev",
     [switch]$EnableTestSigning,
     [switch]$SkipSigning
 )
 
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host "Administrator rights are required to sign and install a kernel driver."
+    Write-Host "Relaunching elevated (accept the UAC prompt)..."
+    $elevated = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File", "`"$PSCommandPath`"",
+                  "-CertSubject", "`"$CertSubject`"")
+    if ($EnableTestSigning) { $elevated += "-EnableTestSigning" }
+    if ($SkipSigning) { $elevated += "-SkipSigning" }
+    Start-Process -FilePath "powershell.exe" -ArgumentList $elevated -Verb RunAs
+    exit
+}
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $dir = Join-Path $root "driver\build\SoundShareAudio"

@@ -19,12 +19,17 @@ if (-not $kitsRoot -or -not (Test-Path -LiteralPath (Join-Path $kitsRoot "build\
     throw @"
 Windows Driver Kit (WDK) not found.
 
-Install the WDK that matches your Visual Studio (the Windows 11 24H2 WDK works with VS 2022):
-  https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk
+Install it from an ADMIN PowerShell with winget (matches your installed 10.0.22621 SDK):
 
-The WDK installs the kernel headers, portcls.lib, stampinf, inf2cat and devcon that this
-project needs. Without it the driver cannot be built - there is no user-mode alternative
-for creating a Windows audio endpoint.
+  winget install --id Microsoft.WindowsWDK.10.0.22621 -e --accept-source-agreements --accept-package-agreements
+
+(or Microsoft.WindowsWDK.10.0.26100 if you build against the 26100 SDK). Then close and reopen
+the terminal so the new environment is picked up, and run this script again.
+
+Manual download: https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk
+
+The WDK provides the kernel headers, portcls.lib, stampinf, inf2cat and devcon. Without it the
+driver cannot be built - there is no user-mode alternative for creating a Windows audio endpoint.
 "@
 }
 

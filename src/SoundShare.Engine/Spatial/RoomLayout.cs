@@ -478,6 +478,10 @@ public static class RoomPlacementHelper
         return result;
     }
 
+    public static Dictionary<string, int> ComputeClickSyncDelays(
+        IEnumerable<(string Key, double ArrivalMs, int AppliedDelayMs)> arrivals) =>
+        ComputeSyncDelays(arrivals.Select(a => new RoomNodeMeasurement(a.Key, a.ArrivalMs - a.AppliedDelayMs)).ToArray());
+
     /// <summary>
     /// Applies angle-aware gain routing (for stereo) or discrete bed extraction (for 5.1/7.1+)
     /// into a 2-channel destination buffer.

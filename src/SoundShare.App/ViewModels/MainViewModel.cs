@@ -1324,11 +1324,25 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void OpenRoomMap()
     {
-        var window = new RoomCalibrationWindow(_engine, _settings, OnRoomDspOptimized)
+        if (Application.Current?.Windows.OfType<RoomCalibrationWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var window = new RoomCalibrationWindow(_engine, _settings, OnRoomDspOptimized, RefreshRoomClickDelays)
         {
             Owner = Application.Current?.MainWindow
         };
         window.Show();
+    }
+
+    private void RefreshRoomClickDelays()
+    {
+        foreach (var device in Devices)
+        {
+            device.RefreshDelayFromEngine();
+        }
     }
 
     private void OnRoomDspOptimized(DspSettings updated)

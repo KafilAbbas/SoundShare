@@ -470,7 +470,9 @@ public sealed class LatencyMeasurer
         int micRate,
         int startFrames,
         float[]? leftRecording = null,
-        float[]? rightRecording = null)
+        float[]? rightRecording = null,
+        double chirpDurationMs = ChirpMs,
+        bool measureAcoustics = true)
     {
         if (micRate <= 0)
         {
@@ -480,7 +482,7 @@ public sealed class LatencyMeasurer
         var decimation = Math.Max(1, (int)Math.Round(micRate / (double)AnalysisRate));
         var rate = micRate / (double)decimation;
         var rec = Decimate(recording, decimation);
-        var reference = BuildChirp(rate, ChirpMs, ChirpStartHz, ChirpEndHz);
+        var reference = BuildChirp(rate, chirpDurationMs, ChirpStartHz, ChirpEndHz);
         var start = startFrames / decimation;
 
         if (rec.Length < reference.Length + 8)
@@ -584,6 +586,11 @@ public sealed class LatencyMeasurer
         {
             return new LatencyMeasurement(deviceId, deviceName, latencyMs, bestScore, bestLevel, false,
                 "Could not identify the test tone");
+        }
+
+        if (!measureAcoustics)
+        {
+            return new LatencyMeasurement(deviceId, deviceName, latencyMs, bestScore, bestLevel, true, null);
         }
 
         MeasureSpectralBands(rec, reference, rate, bestLag, out var lowDb, out var midDb, out var highDb);

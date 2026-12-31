@@ -181,7 +181,7 @@ internal sealed class SinkPipeline : IDisposable
                 var ringOffset = (int)(write & _frameMask) * _outChannels;
                 var sourceOffset = frame * sourceChannels;
 
-                if (_isMultiChannelBed && BedRouter.RouteFrame(
+                if (!_bypassProcessing && _isMultiChannelBed && BedRouter.RouteFrame(
                         samples.AsSpan(sourceOffset, sourceChannels),
                         sourceChannels,
                         currentRole,

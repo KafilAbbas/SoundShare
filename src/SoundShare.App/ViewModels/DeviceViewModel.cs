@@ -134,6 +134,14 @@ public sealed class DeviceViewModel : ObservableObject
         }
     }
 
+    internal void RefreshDelayFromEngine()
+    {
+        if (Set(ref _delayMs, _engine.SinkDelayMs(Id)))
+        {
+            Raise(nameof(DelayText));
+        }
+    }
+
     public bool Muted
     {
         get => _muted;

@@ -16,10 +16,11 @@ public partial class RoomCalibrationWindow : Window
     public RoomCalibrationWindow(
         FanOutEngine engine,
         AppSettings settings,
-        Action<SoundShare.Engine.Dsp.DspSettings>? onDspOptimized = null)
+        Action<SoundShare.Engine.Dsp.DspSettings>? onDspOptimized = null,
+        Action? onClickDelaysApplied = null)
     {
         InitializeComponent();
-        _viewModel = new RoomCalibrationViewModel(engine, settings, onDspOptimized);
+        _viewModel = new RoomCalibrationViewModel(engine, settings, onDspOptimized, onClickDelaysApplied);
         DataContext = _viewModel;
     }
 

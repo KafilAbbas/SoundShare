@@ -219,9 +219,12 @@ public sealed class RoomNodeViewModel : ObservableObject
 
 public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
 {
+    private const double ClickToleranceMs = 5;
+    private const int MaxClickPasses = 4;
     private readonly FanOutEngine _engine;
     private readonly AppSettings _settings;
     private readonly Action<SoundShare.Engine.Dsp.DspSettings>? _onDspOptimized;
+    private readonly Action? _onClickDelaysApplied;
     private readonly LatencyMeasurer _measurer = new();
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _saveTimer;
@@ -239,16 +242,19 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
     public RoomCalibrationViewModel(
         FanOutEngine engine,
         AppSettings settings,
-        Action<SoundShare.Engine.Dsp.DspSettings>? onDspOptimized = null)
+        Action<SoundShare.Engine.Dsp.DspSettings>? onDspOptimized = null,
+        Action? onClickDelaysApplied = null)
     {
         _engine = engine;
         _settings = settings;
         _onDspOptimized = onDspOptimized;
+        _onClickDelaysApplied = onClickDelaysApplied;
 
         Nodes = new ObservableCollection<RoomNodeViewModel>();
         Mics = new ObservableCollection<AudioInputInfo>();
 
         AutoTuneAllCommand = new RelayCommand(StartAutoTuneAll, () => !_isBusy && Nodes.Count > 0 && _selectedMic is not null);
+        AutoSyncClicksCommand = new RelayCommand(AutoSyncClicks, () => !_isBusy && Nodes.Count > 1 && _selectedMic is not null);
         StopCommand = new RelayCommand(CancelActive, () => _isBusy);
         PingSelectedCommand = new RelayCommand(PingSelected, () => !_isBusy && _selectedNode is not null);
         TestLeftCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Left), () => !_isBusy && Nodes.Count > 0);
@@ -258,7 +264,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         TestTopCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Top), () => !_isBusy && Nodes.Count > 0);
         TestBottomCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Bottom), () => !_isBusy && Nodes.Count > 0);
         TestCenterCommand = new RelayCommand(() => RunZoneTest(RoomTestZone.Center), () => !_isBusy && Nodes.Count > 0);
-        RefreshCommand = new RelayCommand(RefreshNodes);
+        RefreshCommand = new RelayCommand(RefreshNodes, () => !_isBusy);
 
         NudgeMinus10Command = new RelayCommand(() => NudgeSelectedDelay(-10), () => _selectedNode is not null);
         NudgeMinus1Command = new RelayCommand(() => NudgeSelectedDelay(-1), () => _selectedNode is not null);
@@ -298,6 +304,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
     public ObservableCollection<AudioInputInfo> Mics { get; }
 
     public RelayCommand AutoTuneAllCommand { get; }
+    public RelayCommand AutoSyncClicksCommand { get; }
     public RelayCommand StopCommand { get; }
     public RelayCommand PingSelectedCommand { get; }
     public RelayCommand TestLeftCommand { get; }
@@ -346,6 +353,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
             if (Set(ref _selectedMic, value))
             {
                 AutoTuneAllCommand.RaiseCanExecuteChanged();
+                AutoSyncClicksCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -358,6 +366,8 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
             if (Set(ref _isBusy, value))
             {
                 AutoTuneAllCommand.RaiseCanExecuteChanged();
+                AutoSyncClicksCommand.RaiseCanExecuteChanged();
+                RefreshCommand.RaiseCanExecuteChanged();
                 StopCommand.RaiseCanExecuteChanged();
                 PingSelectedCommand.RaiseCanExecuteChanged();
                 TestLeftCommand.RaiseCanExecuteChanged();
@@ -434,7 +444,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
 
     public void ApplySelectedDelay(int delayMs)
     {
-        if (_selectedNode is null)
+        if (_isBusy || _selectedNode is null)
         {
             return;
         }
@@ -668,6 +678,7 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
         }
 
         AutoTuneAllCommand.RaiseCanExecuteChanged();
+        AutoSyncClicksCommand.RaiseCanExecuteChanged();
         TestLeftCommand.RaiseCanExecuteChanged();
         TestRightCommand.RaiseCanExecuteChanged();
         TestFrontCommand.RaiseCanExecuteChanged();
@@ -766,6 +777,144 @@ public sealed class RoomCalibrationViewModel : ObservableObject, IDisposable
             {
                 _activeCts = null;
             }
+        }
+    }
+
+    private async void AutoSyncClicks()
+    {
+        if (_isBusy || _selectedMic is not { } mic)
+        {
+            return;
+        }
+
+        if (!_engine.IsRunning)
+        {
+            StatusText = "Start sharing, then run Auto-sync clicks.";
+            return;
+        }
+
+        var relayDelays = _engine.GetRelayServerStats().Clients.ToDictionary(client => client.Id, client => client.SyncDelayMs);
+        var nodes = Nodes.Where(node => node.IsRelayClient ? relayDelays.ContainsKey(node.RawId) :
+            _engine.GetSinkStats(node.RawId).State == SinkState.Streaming && !_engine.SinkMuted(node.RawId) &&
+            _engine.SinkVolume(node.RawId) > 0f).ToArray();
+        if (nodes.Length < 2)
+        {
+            StatusText = "Auto-sync clicks needs two or more active, unmuted outputs.";
+            return;
+        }
+
+        var targets = nodes.Select(node => new RoomClickTarget(node.RawId, node.Label, node.IsRelayClient)).ToArray();
+        var original = nodes.Select(node => node.IsRelayClient ? relayDelays[node.RawId] : _engine.SinkDelayMs(node.RawId)).ToArray();
+        var applied = (int[])original.Clone();
+        var best = original;
+        var bestSpread = double.PositiveInfinity;
+        LatencyMeasurement[]? bestMeasurements = null;
+        string? missedOutput = null;
+
+        using var cts = new CancellationTokenSource();
+        _activeCts = cts;
+        IsBusy = true;
+        try
+        {
+            for (var pass = 1; pass <= MaxClickPasses; pass++)
+            {
+                StatusText = pass == 1 ? $"Listening for clicks on {nodes.Length} outputs… keep the room quiet."
+                    : $"Verifying click alignment (pass {pass}/{MaxClickPasses})…";
+                var measurements = await _engine.MeasureRoomClicksAsync(targets, mic.Id, cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
+
+                var missed = Array.FindIndex(measurements, measurement => !measurement.Success || measurement.Confidence < 0.25);
+                if (missed >= 0)
+                {
+                    missedOutput = nodes[missed].Label;
+                    break;
+                }
+
+                var spread = measurements.Max(m => m.LatencyMs) - measurements.Min(m => m.LatencyMs);
+                if (spread < bestSpread)
+                {
+                    best = (int[])applied.Clone();
+                    bestSpread = spread;
+                    bestMeasurements = measurements;
+                }
+
+                if (spread <= ClickToleranceMs || pass == MaxClickPasses)
+                {
+                    break;
+                }
+
+                var arrivals = nodes.Select((node, i) => (node.Key, measurements[i].LatencyMs, applied[i]));
+                var correction = RoomPlacementHelper.ComputeClickSyncDelays(arrivals);
+                var next = nodes.Select(node => correction[node.Key]).ToArray();
+                if (next.SequenceEqual(applied))
+                {
+                    break;
+                }
+                ApplyClickDelays(nodes, applied, next);
+            }
+
+            cts.Token.ThrowIfCancellationRequested();
+            ApplyClickDelays(nodes, applied, best);
+            if (bestMeasurements is null)
+            {
+                StatusText = $"The mic could not identify {missedOutput}'s click. Move the mic closer or raise that output slightly.";
+                return;
+            }
+
+            if (bestSpread <= ClickToleranceMs)
+            {
+                StatusText = $"Clicks aligned within {bestSpread:0.0} ms. Playing the confirmation click…";
+                await _engine.PlayAlignedRoomClickAsync(targets, cts.Token);
+            }
+            cts.Token.ThrowIfCancellationRequested();
+
+            for (var i = 0; i < nodes.Length; i++)
+            {
+                nodes[i].DelayMs = best[i];
+                nodes[i].MeasuredLatencyMs = bestMeasurements[i].LatencyMs;
+                if (best[i] != original[i]) WriteNodeSetting(nodes[i]);
+            }
+            if (!best.SequenceEqual(original))
+            {
+                _settings.Save();
+                _onClickDelaysApplied?.Invoke();
+            }
+            StatusText = bestSpread <= ClickToleranceMs
+                ? $"Verified click alignment within {bestSpread:0.0} ms across {nodes.Length} outputs."
+                : $"Best measured gap {bestSpread:0.0} ms. Target is {ClickToleranceMs:0} ms."
+                    + (missedOutput is null ? string.Empty : $" The mic lost {missedOutput} during verification.");
+        }
+        catch (OperationCanceledException)
+        {
+            ApplyClickDelays(nodes, applied, original);
+            StatusText = "Click test cancelled. Previous delays restored.";
+        }
+        catch (Exception ex)
+        {
+            ApplyClickDelays(nodes, applied, original);
+            StatusText = "Click test failed. " + ex.Message;
+        }
+        finally
+        {
+            _activeCts = null;
+            IsBusy = false;
+        }
+    }
+
+    private void ApplyClickDelays(RoomNodeViewModel[] nodes, int[] applied, int[] desired)
+    {
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            if (applied[i] == desired[i]) continue;
+            if (nodes[i].IsRelayClient)
+            {
+                _engine.SetRelayClientSyncDelay(nodes[i].RawId, desired[i]);
+            }
+            else
+            {
+                _engine.SetSinkDelay(nodes[i].RawId, desired[i]);
+            }
+            applied[i] = desired[i];
         }
     }
 

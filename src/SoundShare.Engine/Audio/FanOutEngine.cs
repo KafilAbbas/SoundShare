@@ -70,6 +70,7 @@ public sealed class FanOutEngine : IDisposable
     private long _fedFrames;
     private bool _idleFeeding;
     private volatile bool _clickSync;
+    private RoomClickProbe? _roomClickProbe;
     private MMDevice? _sourceDevice;
     private bool _sourceWasMuted;
     private bool _appliedSourceMute;
@@ -601,11 +602,13 @@ public sealed class FanOutEngine : IDisposable
 
     public void SetClickSync(bool enabled)
     {
-        _clickSync = enabled;
-        var sinks = _activeSinks;
-        foreach (var sink in sinks)
+        lock (_captureGate)
         {
-            sink.SetBypassProcessing(enabled);
+            _clickSync = enabled;
+            foreach (var sink in _activeSinks)
+            {
+                sink.SetBypassProcessing(enabled || _roomClickProbe is not null);
+            }
         }
     }
 
@@ -679,6 +682,75 @@ public sealed class FanOutEngine : IDisposable
     {
         var chirp = LatencyMeasurer.BuildChirp(48000, 350, 300, 3500);
         return _relayServer.PlayChirpOnClientAsync(clientId, chirp, 48000, token, trailingSilenceMs: 120);
+    }
+
+    public Task<LatencyMeasurement[]> MeasureRoomClicksAsync(RoomClickTarget[] targets, string micId, CancellationToken token) =>
+        RoomClickProbe.RecordAsync(targets, micId, () => PlayRoomClickProbeAsync(targets, together: false, token), token);
+
+    public Task PlayAlignedRoomClickAsync(RoomClickTarget[] targets, CancellationToken token) =>
+        PlayRoomClickProbeAsync(targets, together: true, token);
+
+    private async Task PlayRoomClickProbeAsync(RoomClickTarget[] targets, bool together, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        if (targets.Length < 2)
+        {
+            throw new ArgumentException("Select at least two outputs for click alignment.", nameof(targets));
+        }
+
+        long sessionId;
+        WaveFormat format;
+        var localSinks = new SinkPipeline?[targets.Length];
+        lock (_stateGate)
+        {
+            format = _captureFormat ?? throw new InvalidOperationException("Start sharing before testing room clicks.");
+            sessionId = _sessionId;
+            for (var i = 0; i < targets.Length; i++)
+            {
+                var target = targets[i];
+                if (!target.IsRelayClient && !_sinks.TryGetValue(target.Id, out localSinks[i]))
+                {
+                    throw new InvalidOperationException($"{target.Name} is no longer playing.");
+                }
+            }
+        }
+
+        var probe = new RoomClickProbe(format, targets, localSinks, together);
+        lock (_captureGate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Interlocked.Read(ref _sessionId) != sessionId || _roomClickProbe is not null)
+            {
+                throw new InvalidOperationException("The sharing session changed or a click test is already running.");
+            }
+
+            _roomClickProbe = probe;
+            foreach (var sink in _activeSinks)
+            {
+                sink.SetBypassProcessing(true);
+            }
+        }
+
+        try
+        {
+            var slots = together ? 1 : targets.Length;
+            var deadline = TimeSpan.FromMilliseconds(5000 + RoomClickProbe.LeadInMs + slots * RoomClickProbe.SlotMs);
+            await probe.Completion.Task.WaitAsync(deadline, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_captureGate)
+            {
+                if (ReferenceEquals(_roomClickProbe, probe))
+                {
+                    _roomClickProbe = null;
+                    foreach (var sink in _activeSinks)
+                    {
+                        sink.SetBypassProcessing(_clickSync);
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -818,6 +890,12 @@ public sealed class FanOutEngine : IDisposable
 
         Volatile.Write(ref _capturePeak, 0f);
 
+        lock (_captureGate)
+        {
+            _roomClickProbe?.Completion.TrySetException(new InvalidOperationException("Sharing stopped during the click test."));
+            _roomClickProbe = null;
+        }
+
         if (keepAliveCts is not null)
         {
             keepAliveCts.Cancel();
@@ -904,7 +982,7 @@ public sealed class FanOutEngine : IDisposable
 
         lock (_captureGate)
         {
-            if (Interlocked.Read(ref _sessionId) != sessionId)
+            if (Interlocked.Read(ref _sessionId) != sessionId || _clickSync || _roomClickProbe is not null)
             {
                 return;
             }
@@ -1075,6 +1153,30 @@ public sealed class FanOutEngine : IDisposable
                 if (_scratch.Length < samples)
                 {
                     _scratch = new float[Math.Max(samples, _scratch.Length * 2)];
+                }
+
+                if (_roomClickProbe is { } probe)
+                {
+                    var probeFrames = probe.Fill(_scratch, frames, channels, out var targetIndex);
+                    var probeSamples = probeFrames * channels;
+                    var together = targetIndex >= 0 && probe.Together;
+                    var localTarget = targetIndex >= 0 ? probe.LocalSinks[targetIndex] : null;
+                    var relayTarget = targetIndex >= 0 && probe.Targets[targetIndex].IsRelayClient
+                        ? probe.Targets[targetIndex].Id : null;
+
+                    _fedFrames += probeFrames;
+                    foreach (var sink in sinks)
+                    {
+                        var audible = together ? Array.IndexOf(probe.LocalSinks, sink) >= 0 : ReferenceEquals(sink, localTarget);
+                        sink.Push(audible ? _scratch : probe.Silence, probeSamples);
+                    }
+                    _relayServer.BroadcastRoomClickSamples(_scratch, probeSamples, rate, channels, relayTarget,
+                        together ? probe.RelayTargets : null);
+                    if (probe.Finished)
+                    {
+                        probe.Completion.TrySetResult();
+                    }
+                    continue;
                 }
 
                 if (_clickSync)
