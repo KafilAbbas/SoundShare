@@ -255,8 +255,7 @@ public sealed class RelayClient : IDisposable
                     continue;
                 }
 
-                var span = ms.GetBuffer().AsSpan(0, (int)ms.Length);
-                if (!AudioStreamServer.TryParseHeader(span, out var header))
+                if (!AudioStreamServer.TryParseHeader(ms.GetBuffer(), (int)ms.Length, out var header))
                 {
                     continue;
                 }

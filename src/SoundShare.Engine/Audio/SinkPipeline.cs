@@ -17,6 +17,7 @@ internal sealed class SinkPipeline : IDisposable
 
     private readonly object _sync = new();
     private readonly MMDevice _device;
+    private float _originalEndpointVolume = -1f;
     private readonly WaveFormat _sourceFormat;
     private readonly WaveFormat _outputFormat;
     private readonly WasapiOut _output;
@@ -60,6 +61,7 @@ internal sealed class SinkPipeline : IDisposable
     public SinkPipeline(MMDevice device, WaveFormat sourceFormat)
     {
         _device = device;
+        CaptureEndpointVolume();
         _sourceFormat = sourceFormat;
         _outputFormat = device.AudioClient.MixFormat;
         _outChannels = _outputFormat.Channels;
@@ -407,10 +409,53 @@ internal sealed class SinkPipeline : IDisposable
 
     public void SetVolume(float volume)
     {
-        // Software-only gain preserves the user's Windows OS master volume even on crash/kill.
+        // 0-100% drives the device volume; above 100% adds digital boost with soft limiting.
         lock (_sync)
         {
-            _gain = Math.Clamp(volume, 0f, 1.5f);
+            var appVolume = Math.Clamp(volume, 0f, 1.5f);
+            _gain = appVolume <= 1f ? 1f : appVolume;
+            ApplyEndpointVolume(appVolume);
+        }
+    }
+
+    public float OriginalEndpointVolume => _originalEndpointVolume;
+
+    private void CaptureEndpointVolume()
+    {
+        try
+        {
+            _originalEndpointVolume = _device.AudioEndpointVolume.MasterVolumeLevelScalar;
+        }
+        catch
+        {
+            _originalEndpointVolume = -1f;
+        }
+    }
+
+    private void ApplyEndpointVolume(float appVolume)
+    {
+        try
+        {
+            _device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(appVolume, 0f, 1f);
+        }
+        catch
+        {
+        }
+    }
+
+    private void RestoreEndpointVolume()
+    {
+        if (_originalEndpointVolume < 0f)
+        {
+            return;
+        }
+
+        try
+        {
+            _device.AudioEndpointVolume.MasterVolumeLevelScalar = _originalEndpointVolume;
+        }
+        catch
+        {
         }
     }
 
@@ -530,6 +575,7 @@ internal sealed class SinkPipeline : IDisposable
         }
 
         _output.Dispose();
+        RestoreEndpointVolume();
         _device.Dispose();
     }
 

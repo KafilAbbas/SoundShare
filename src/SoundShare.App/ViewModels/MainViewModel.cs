@@ -9,6 +9,7 @@ using SoundShare.App.Services;
 using SoundShare.Engine.Audio;
 using SoundShare.Engine.Dsp;
 using SoundShare.Engine.Models;
+using SoundShare.Engine.Network;
 using SoundShare.Engine.Spatial;
 
 namespace SoundShare.App.ViewModels;
@@ -138,6 +139,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         LoadDspSettings();
         LoadSpatialSettings();
+        RestorePendingVolumes();
         ApplySavedSettings();
         ReloadDevices();
 
@@ -963,6 +965,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _engine.DevicesChanged -= OnEngineDevicesChanged;
         _engine.Stopped -= OnEngineStopped;
         _engine.Dispose();
+        ClearRaisedVolumes();
     }
 
     private void ToggleStart()
@@ -988,6 +991,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         try
         {
             _engine.Start(_selectedSource.Id);
+            TrackRaisedVolumes();
             ErrorText = null;
             IsRunning = true;
             Raise(nameof(FeedbackText));
@@ -1002,6 +1006,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private void Stop()
     {
         _engine.Stop();
+        ClearRaisedVolumes();
         IsRunning = false;
         ClickSync = false;
         ErrorText = null;
@@ -1407,6 +1412,39 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             Persist();
         }
+    }
+
+    private void TrackRaisedVolumes()
+    {
+        _settings.RaisedVolumes = _engine.CapturedVolumes.ToDictionary(p => p.Key, p => (double)p.Value);
+        _settings.Save();
+    }
+
+    private void ClearRaisedVolumes()
+    {
+        if (_settings.RaisedVolumes.Count == 0)
+        {
+            return;
+        }
+
+        _settings.RaisedVolumes.Clear();
+        _settings.Save();
+    }
+
+    private void RestorePendingVolumes()
+    {
+        if (_settings.RaisedVolumes.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var pair in _settings.RaisedVolumes)
+        {
+            _engine.RestoreEndpointVolume(pair.Key, (float)pair.Value);
+        }
+
+        _settings.RaisedVolumes.Clear();
+        _settings.Save();
     }
 
     private void Persist()

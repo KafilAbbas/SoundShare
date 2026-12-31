@@ -295,6 +295,17 @@ public sealed class AudioStreamServer : IDisposable
         return totalBytes;
     }
 
+    public static bool TryParseHeader(byte[] packet, int length, out AudioPacketHeader header)
+    {
+        if (packet is null || length < 0 || length > packet.Length)
+        {
+            header = default;
+            return false;
+        }
+
+        return TryParseHeader(packet.AsSpan(0, length), out header);
+    }
+
     public static bool TryParseHeader(ReadOnlySpan<byte> packet, out AudioPacketHeader header)
     {
         header = default;

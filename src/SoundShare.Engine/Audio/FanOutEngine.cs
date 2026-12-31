@@ -494,6 +494,40 @@ public sealed class FanOutEngine : IDisposable
         }
     }
 
+    public IReadOnlyDictionary<string, float> CapturedVolumes
+    {
+        get
+        {
+            lock (_stateGate)
+            {
+                var result = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in _sinks)
+                {
+                    var volume = pair.Value.OriginalEndpointVolume;
+                    if (volume >= 0f)
+                    {
+                        result[pair.Key] = volume;
+                    }
+                }
+
+                return result;
+            }
+        }
+    }
+
+    public void RestoreEndpointVolume(string deviceId, float volume)
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var device = enumerator.GetDevice(deviceId);
+            device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(volume, 0f, 1f);
+        }
+        catch
+        {
+        }
+    }
+
     private void ApplySourceMuteLocked(MMDevice device, bool mute)
     {
         try

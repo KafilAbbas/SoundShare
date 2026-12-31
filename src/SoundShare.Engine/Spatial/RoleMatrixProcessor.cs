@@ -4,7 +4,7 @@ namespace SoundShare.Engine.Spatial;
 
 /// <summary>
 /// Per-output zero-allocation spatial role matrix processor:
-/// - Mirror / BinauralHeadphones / Front: pass-through (binaural stage handled downstream)
+/// - Mirror / BinauralHeadphones / Front: pass through finite samples (binaural stage handled downstream)
 /// - Center: mono correlated dialogue extraction with subtle 2.2 kHz clarity lift
 /// - Surround: decorrelated Mid/Side ambient difference with 7 kHz low-pass + 9 ms delay
 /// - Height: high-passed (&gt;2.2 kHz) decorrelated ambient air for overhead speakers
@@ -99,12 +99,25 @@ public sealed class RoleMatrixProcessor
 
     public void ProcessFrame(Span<float> frame, OutputRole role)
     {
-        if (role is OutputRole.Mirror or OutputRole.BinauralHeadphones or OutputRole.Front || frame.IsEmpty)
+        if (frame.IsEmpty)
         {
             return;
         }
 
         var count = Math.Min(frame.Length, _channels);
+        if (role is OutputRole.Mirror or OutputRole.BinauralHeadphones or OutputRole.Front)
+        {
+            for (var ch = 0; ch < count; ch++)
+            {
+                if (!float.IsFinite(frame[ch]))
+                {
+                    frame[ch] = 0f;
+                }
+            }
+
+            return;
+        }
+
         var left = float.IsFinite(frame[0]) ? frame[0] : 0f;
         var right = count >= 2 ? (float.IsFinite(frame[1]) ? frame[1] : 0f) : left;
 

@@ -63,7 +63,7 @@
                                 SmallChange="0.01" LargeChange="0.1" Margin="12,0" VerticalAlignment="Center"
                                 Value="{Binding Volume, Mode=TwoWay}" IsEnabled="{Binding Enabled}"
                                 AutomationProperties.Name="Output volume"
-                                ToolTip="Software gain for this output (does not alter OS volume); above 100% adds soft limiting" />
+                                ToolTip="Sets this device volume (restored when you stop sharing); above 100% adds digital boost" />
 
                         <TextBlock Grid.Column="2" Text="{Binding VolumeText}" FontSize="12"
                                    Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" TextAlignment="Right" />
@@ -99,10 +99,15 @@
                         <ComboBox Grid.Column="1" Style="{StaticResource PickerCombo}" Height="32"
                                   ItemsSource="{Binding RoleOptions}"
                                   SelectedItem="{Binding SelectedRoleOption, Mode=TwoWay}"
-                                  DisplayMemberPath="Label"
                                   IsEnabled="{Binding Enabled}"
                                   AutomationProperties.Name="Spatial role for output"
-                                  ToolTip="Assign this device a spatial role: Full mirror, Binaural 3D headphones, Front, Center, Surround, Height, or Subwoofer" />
+                                  ToolTip="Assign this device a spatial role: Full mirror, Binaural 3D headphones, Front, Center, Surround, Height, or Subwoofer">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Label}" Foreground="{StaticResource TextBrush}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
                     </Grid>
 
                     <Grid Margin="0,12,0,0">

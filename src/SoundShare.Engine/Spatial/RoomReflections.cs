@@ -8,6 +8,7 @@ namespace SoundShare.Engine.Spatial;
 public sealed class RoomReflections
 {
     private const float DenormalThreshold = 1e-20f;
+    private const float MaxWetMix = 0.60f;
 
     private readonly float[] _bufferLeft;
     private readonly float[] _bufferRight;
@@ -98,7 +99,7 @@ public sealed class RoomReflections
         if (MathF.Abs(_dampLeft) < DenormalThreshold) _dampLeft = 0f;
         if (MathF.Abs(_dampRight) < DenormalThreshold) _dampRight = 0f;
 
-        var wetMix = 0.28f * scale;
+        var wetMix = MaxWetMix * scale;
         outLeft = inLeft + _dampLeft * wetMix;
         outRight = inRight + _dampRight * wetMix;
     }

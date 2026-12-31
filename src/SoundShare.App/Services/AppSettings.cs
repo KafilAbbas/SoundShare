@@ -118,6 +118,8 @@ public sealed class AppSettings
 
     public bool MuteSource { get; set; }
 
+    public Dictionary<string, double> RaisedVolumes { get; set; } = new();
+
     public DspProfileSettings Dsp { get; set; } = new();
 
     public SpatialProfileSettings Spatial { get; set; } = new();
