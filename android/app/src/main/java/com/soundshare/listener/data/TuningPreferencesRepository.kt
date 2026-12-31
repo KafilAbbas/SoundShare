@@ -70,7 +70,7 @@ class TuningPreferencesRepository(
                 dialogueDb = p[Keys.DIALOGUE_DB] ?: 0f,
                 trebleDb = p[Keys.TREBLE_DB] ?: 0f,
                 stereoWidthPct = p[Keys.STEREO_WIDTH_PCT] ?: 100,
-                jitterBufferMs = p[Keys.JITTER_BUFFER_MS] ?: 40,
+                jitterBufferMs = p[Keys.JITTER_BUFFER_MS] ?: 90,
                 nightMode = p[Keys.NIGHT_MODE] ?: false,
                 muted = false
             ).clamped()

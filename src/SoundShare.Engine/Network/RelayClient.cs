@@ -26,13 +26,13 @@ public readonly record struct RelayClientStats(
 /// </summary>
 public sealed class RelayClient : IDisposable
 {
-    public const int DefaultTargetBufferMs = 40;
-    public const int MinTargetBufferMs = 20;
-    public const int MaxTargetBufferMs = 250;
+    public const int DefaultTargetBufferMs = 80;
+    public const int MinTargetBufferMs = 30;
+    public const int MaxTargetBufferMs = 300;
 
     private const int MaxInboundMessageBytes = AudioStreamServer.MaxPacketBytes * 2;
-    private const int SharedOutputLatencyMs = 15;
-    private const int BluetoothOutputLatencyMs = 25;
+    private const int SharedOutputLatencyMs = 30;
+    private const int BluetoothOutputLatencyMs = 45;
 
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
@@ -303,7 +303,8 @@ public sealed class RelayClient : IDisposable
                     activeChannels = header.Channels;
                     blockAlign = activeChannels * 2;
                     targetBytes = (activeRate * blockAlign * targetLatencyMs) / 1000;
-                    maxBytes = (activeRate * blockAlign * (targetLatencyMs + 35)) / 1000;
+                    // Allow +180 ms headroom before trimming so Wi-Fi bursts never chop waveforms.
+                    maxBytes = (activeRate * blockAlign * (targetLatencyMs + 180)) / 1000;
                     outputs = CreateOutputs(new WaveFormat(activeRate, 16, activeChannels), fanOutAllBluetooth, targetLatencyMs);
                     lock (_gate)
                     {
@@ -317,9 +318,11 @@ public sealed class RelayClient : IDisposable
                 var queuedAtMs = RelayClock.NowMs;
                 var samplePlayback = outputs.Count > 0 && queuedAtMs - lastStatsAtMs >= 250;
                 var playbackBufferMs = 0.0;
+                var faded = false;
                 foreach (var (buffer, _, _) in outputs)
                 {
-                    // Smoothly trim only excess bytes (frame-aligned) so audio snaps back without silence gaps.
+                    var trimmed = false;
+                    // Smoothly trim only excess bytes (frame-aligned) on genuine runaway drift.
                     var excess = ComputeExcessTrimBytes(buffer.BufferedBytes, targetBytes, maxBytes, blockAlign);
                     while (excess > 0)
                     {
@@ -335,6 +338,13 @@ public sealed class RelayClient : IDisposable
                             break;
                         }
                         excess -= read;
+                        trimmed = true;
+                    }
+
+                    if (trimmed && !faded)
+                    {
+                        faded = true;
+                        ApplySoftFadeIn(payload, AudioStreamServer.HeaderSize, payloadBytes, activeChannels, fadeFrames: 64);
                     }
 
                     if (samplePlayback)
@@ -395,10 +405,34 @@ public sealed class RelayClient : IDisposable
         return excess - (excess % blockAlign);
     }
 
+    private static void ApplySoftFadeIn(byte[] buffer, int offset, int lengthBytes, int channels, int fadeFrames)
+    {
+        var blockAlign = channels * 2;
+        if (blockAlign <= 0 || fadeFrames <= 0)
+        {
+            return;
+        }
+
+        var totalFrames = lengthBytes / blockAlign;
+        var ramp = Math.Min(fadeFrames, totalFrames);
+        for (var f = 0; f < ramp; f++)
+        {
+            var gain = f / (float)ramp;
+            for (var c = 0; c < channels; c++)
+            {
+                var idx = offset + f * blockAlign + c * 2;
+                var sample = (short)(buffer[idx] | (buffer[idx + 1] << 8));
+                var scaled = (short)Math.Clamp((int)(sample * gain), short.MinValue, short.MaxValue);
+                buffer[idx] = (byte)(scaled & 0xFF);
+                buffer[idx + 1] = (byte)((scaled >> 8) & 0xFF);
+            }
+        }
+    }
+
     private static List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)> CreateOutputs(WaveFormat format, bool fanOutAllBluetooth, int targetLatencyMs)
     {
         var list = new List<(BufferedWaveProvider, WasapiOut, MMDevice?)>();
-        var maxBufferMs = Math.Clamp(targetLatencyMs * 2 + 20, 80, 500);
+        var maxBufferMs = Math.Clamp(targetLatencyMs * 3, 250, 750);
 
         if (!fanOutAllBluetooth)
         {
@@ -407,8 +441,8 @@ public sealed class RelayClient : IDisposable
                 BufferDuration = TimeSpan.FromMilliseconds(maxBufferMs),
                 DiscardOnBufferOverflow = true
             };
-            // Event-driven WASAPI shared mode avoids timer-polling jitter.
-            var player = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, latency: SharedOutputLatencyMs);
+            // Timer-mode shared WASAPI avoids crackling on laptops/USB/Bluetooth drivers that struggle with tight event-sync.
+            var player = new WasapiOut(AudioClientShareMode.Shared, useEventSync: false, latency: SharedOutputLatencyMs);
             try
             {
                 player.Init(buffer);
@@ -446,7 +480,7 @@ public sealed class RelayClient : IDisposable
                     BufferDuration = TimeSpan.FromMilliseconds(maxBufferMs),
                     DiscardOnBufferOverflow = true
                 };
-                player = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: true, latency: BluetoothOutputLatencyMs);
+                player = new WasapiOut(device, AudioClientShareMode.Shared, useEventSync: false, latency: BluetoothOutputLatencyMs);
                 player.Init(buffer);
                 player.Play();
                 list.Add((buffer, player, device));

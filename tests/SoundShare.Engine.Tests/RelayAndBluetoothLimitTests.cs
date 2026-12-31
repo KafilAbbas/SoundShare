@@ -351,12 +351,13 @@ public sealed class BluetoothLimitTests
     }
 
     [Fact]
-    public void BuildPlayerHtml_IncludesInteractiveLatencyHintAndQuickModes()
+    public void BuildPlayerHtml_IncludesBalancedLatencyHintCoalescerAndQuickModes()
     {
         var html = RelayServer.BuildPlayerHtml();
-        Assert.Contains("latencyHint: 'interactive'", html);
-        Assert.Contains("data-buf=\"25\"", html);
-        Assert.Contains("data-buf=\"45\"", html);
+        Assert.Contains("latencyHint: 'balanced'", html);
+        Assert.Contains("flushCoalesced", html);
+        Assert.Contains("data-buf=\"50\"", html);
+        Assert.Contains("data-buf=\"80\"", html);
         Assert.Contains("targetLeadSec", html);
     }
 }

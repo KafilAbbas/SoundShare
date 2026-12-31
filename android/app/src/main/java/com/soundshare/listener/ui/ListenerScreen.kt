@@ -608,7 +608,7 @@ private fun TuningCard(
                 label = "Sync / Jitter buffer",
                 valueText = "${tuning.jitterBufferMs} ms",
                 value = tuning.jitterBufferMs.toFloat(),
-                range = 20f..450f,
+                range = 30f..450f,
                 onValueChange = { onJitterBufferChanged((it / 5f).roundToInt() * 5) }
             )
 
@@ -616,7 +616,7 @@ private fun TuningCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(25 to "Turbo", 45 to "Low", 80 to "Bal", 160 to "Safe").forEach { (ms, label) ->
+                listOf(50 to "Fast", 80 to "Low", 120 to "Smooth", 200 to "Safe").forEach { (ms, label) ->
                     FilterChip(
                         selected = tuning.jitterBufferMs == ms,
                         onClick = { onJitterBufferChanged(ms) },

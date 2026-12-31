@@ -49,11 +49,14 @@ public sealed class RelayServer : IDisposable
     private const int MaxSessionTokens = 128;
     private const int MaxFailedAuthAttempts = 5;
     private const int PasswordHashIterations = 100_000;
-    private const int ClientQueueCapacity = 3;
-    private const int EncodeQueueCapacity = 3;
+    private const int ClientQueueCapacity = 32;
+    private const int EncodeQueueCapacity = 24;
     private const int MaxHeaderBytes = 4096;
     private const int MaxClientFramePayload = 1024;
-    private const int MaxPacketPayload = AudioStreamServer.MaxPacketBytes;
+    // WebSocket runs over TCP (not UDP), so allow a full 10 ms 48 kHz stereo block (1944 B)
+    // in one frame instead of splitting it into tiny 344 + 136 frame micro-buffers that crackle.
+    // Stays safely below RelayClient/Android MaxInboundMessageBytes (2800 B).
+    private const int MaxPacketPayload = 2400;
     private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     private static readonly TimeSpan AuthLockoutDuration = TimeSpan.FromSeconds(30);
@@ -99,8 +102,8 @@ public sealed class RelayServer : IDisposable
         {
             Tcp = tcp;
             Tcp.NoDelay = true;
-            // Cap OS TCP send buffer (~8 KB) so Wi-Fi stalls cannot hoard stale PCM.
-            Tcp.SendBufferSize = 8 * 1024;
+            // Keep OS TCP send buffer roomy enough (48 KB) so Wi-Fi bursts never stall or drop frames.
+            Tcp.SendBufferSize = 48 * 1024;
             Stream = tcp.GetStream();
             RemoteEndPoint = tcp.Client.RemoteEndPoint?.ToString() ?? "unknown";
         }
@@ -1370,13 +1373,13 @@ public sealed class RelayServer : IDisposable
     <div class="row"><span>Stereo Width</span><span class="val" id="widthVal">100%</span></div>
     <input id="width" type="range" min="0" max="200" step="5" value="100">
 
-    <div class="row"><span>Sync / Jitter buffer</span><span class="val" id="bufVal">40 ms</span></div>
-    <input id="buf" type="range" min="20" max="450" step="5" value="40">
+    <div class="row"><span>Sync / Jitter buffer</span><span class="val" id="bufVal">90 ms</span></div>
+    <input id="buf" type="range" min="30" max="450" step="5" value="90">
     <div class="lat-chips" id="latChips" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:6px;">
-      <button class="chip" data-buf="25" type="button">Turbo 25</button>
-      <button class="chip" data-buf="45" type="button">Low 45</button>
-      <button class="chip" data-buf="80" type="button">Bal 80</button>
-      <button class="chip" data-buf="160" type="button">Safe 160</button>
+      <button class="chip" data-buf="50" type="button">Fast 50</button>
+      <button class="chip" data-buf="80" type="button">Low 80</button>
+      <button class="chip" data-buf="120" type="button">Smooth 120</button>
+      <button class="chip" data-buf="200" type="button">Safe 200</button>
     </div>
 
     <div class="switch-row">
@@ -1406,8 +1409,47 @@ const PREF_KEY = 'soundshare_listener_prefs_v1';
 let active = false, authRejected = false, muted = false, currentPreset = 'flat', sessionToken = null;
 let ws = null, ctx = null, bassNode = null, midNode = null, trebNode = null, compNode = null, gainNode = null;
 let nextTime = 0, pkts = 0, retryMs = 600, retryTimer = null, wakeLock = null;
-let targetLeadSec = 0.04, widthFactor = 1.0;
+let targetLeadSec = 0.09, widthFactor = 1.0;
 let clockSample = null, lastPlaybackAt = -Infinity, latencyTimer = null;
+// Coalesce small WebSocket chunks into ~20 ms AudioBuffers to eliminate micro-buffer crackling.
+let coalCh = 0, coalSr = 0, coalLen = 0, coalCap = 0, coalBufs = null, coalFirstView = null;
+
+function resetCoalescer() {
+  coalCh = 0; coalSr = 0; coalLen = 0; coalCap = 0; coalBufs = null; coalFirstView = null;
+}
+
+function flushCoalesced(forceSnap) {
+  if (!ctx || !coalBufs || coalLen <= 0) return;
+  const frames = coalLen, ch = coalCh, sr = coalSr;
+  const ab = ctx.createBuffer(ch, frames, sr);
+  const currentTime = ctx.currentTime;
+  const snapped = forceSnap || nextTime < currentTime + 0.015 || nextTime > currentTime + targetLeadSec + 0.16;
+  const fadeSamples = snapped ? Math.min(64, Math.floor(frames / 2)) : 0;
+
+  for (let c = 0; c < ch; c++) {
+    const dst = ab.getChannelData(c);
+    dst.set(coalBufs[c].subarray(0, frames));
+    // Soft fade-in after an underrun/drift snap prevents harsh clicks and pops.
+    for (let i = 0; i < fadeSamples; i++) {
+      dst[i] *= i / fadeSamples;
+    }
+  }
+
+  if (snapped) {
+    nextTime = currentTime + targetLeadSec;
+  }
+
+  const src = ctx.createBufferSource();
+  src.buffer = ab;
+  src.connect(bassNode);
+  src.start(nextTime);
+  if (coalFirstView) {
+    updateLatency(coalFirstView, performance.now(), (nextTime - currentTime) * 1000);
+  }
+  nextTime += ab.duration;
+  coalLen = 0;
+  coalFirstView = null;
+}
 
 function fmtDb(v) { v = Number(v); return Math.abs(v) < 0.05 ? '0 dB' : (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }
 function setStatus(text, color) { $('status').textContent = text; $('status').style.color = color; }
@@ -1493,10 +1535,11 @@ function loadPrefs() {
 
 function applyAudioNodes() {
   if (!ctx) return;
-  if (bassNode) bassNode.gain.value = Number($('bass').value);
-  if (midNode) midNode.gain.value = Number($('mid').value);
-  if (trebNode) trebNode.gain.value = Number($('treb').value);
-  if (gainNode) gainNode.gain.value = muted ? 0 : Number($('vol').value) / 100;
+  const t = ctx.currentTime;
+  if (bassNode) bassNode.gain.setTargetAtTime(Number($('bass').value), t, 0.012);
+  if (midNode) midNode.gain.setTargetAtTime(Number($('mid').value), t, 0.012);
+  if (trebNode) trebNode.gain.setTargetAtTime(Number($('treb').value), t, 0.012);
+  if (gainNode) gainNode.gain.setTargetAtTime(muted ? 0 : Number($('vol').value) / 100, t, 0.012);
   if (compNode) {
     const night = $('night').checked;
     compNode.threshold.value = night ? -22 : 0;
@@ -1538,7 +1581,7 @@ $('muteBtn').onclick = () => { muted = !muted; updateLabels(); applyAudioNodes()
 $('resetBtn').onclick = () => {
   currentPreset = 'flat'; muted = false;
   $('vol').value = 100; $('bass').value = 0; $('mid').value = 0;
-  $('treb').value = 0; $('width').value = 100; $('buf').value = 40; $('night').checked = false;
+  $('treb').value = 0; $('width').value = 100; $('buf').value = 90; $('night').checked = false;
   updateLabels(); applyAudioNodes(); savePrefs();
 };
 
@@ -1554,7 +1597,8 @@ async function requestWake() {
 
 function buildAudioGraph() {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  try { ctx = new AudioCtx({ latencyHint: 'interactive' }); }
+  // 'balanced' avoids Chrome/Android micro-quantum crackling caused by 'interactive'.
+  try { ctx = new AudioCtx({ latencyHint: 'balanced' }); }
   catch { ctx = new AudioCtx(); }
   bassNode = ctx.createBiquadFilter(); bassNode.type = 'lowshelf'; bassNode.frequency.value = 100;
   midNode = ctx.createBiquadFilter(); midNode.type = 'peaking'; midNode.frequency.value = 2200; midNode.Q.value = 1.1;
@@ -1575,6 +1619,7 @@ function disconnectUi(msg, color) {
   sessionToken = null;
   clearTimeout(retryTimer);
   resetLatency();
+  resetCoalescer();
   if (ws) { try { ws.close(); } catch {} ws = null; }
   if (ctx) { try { ctx.close(); } catch {} ctx = null; }
   if (wakeLock) { try { wakeLock.release(); } catch {} wakeLock = null; }
@@ -1640,6 +1685,7 @@ function connect() {
     if (ws !== socket) return;
     retryMs = 600;
     nextTime = 0;
+    resetCoalescer();
     showError('');
     setStatus('CONNECTED · LIVE', '#5EEAD4');
     $('tuning').classList.add('live');
@@ -1667,35 +1713,45 @@ function connect() {
     const ch = view.getUint8(5);
     const frames = view.getUint16(20, true);
     const sr = view.getUint16(22, true) * 100;
-    if (ch < 1 || frames < 1 || sr < 8000 || ev.data.byteLength < 24 + frames * ch * 2) return;
+    if (ch < 1 || ch > 8 || frames < 1 || sr < 8000 || ev.data.byteLength < 24 + frames * ch * 2) return;
 
-    const ab = ctx.createBuffer(ch, frames, sr);
+    const targetCoal = Math.max(960, Math.round(sr * 0.02));
+    if (coalCh !== ch || coalSr !== sr || !coalBufs || coalCap < targetCoal + frames) {
+      coalCh = ch;
+      coalSr = sr;
+      coalCap = Math.max(targetCoal * 2, frames * 2);
+      coalBufs = Array.from({ length: ch }, () => new Float32Array(coalCap));
+      coalLen = 0;
+      coalFirstView = null;
+    }
+
+    if (coalLen === 0) {
+      coalFirstView = view;
+    }
+
     if (ch === 2 && Math.abs(widthFactor - 1) > 0.01) {
-      const dstL = ab.getChannelData(0), dstR = ab.getChannelData(1);
+      const dstL = coalBufs[0], dstR = coalBufs[1];
       for (let f = 0; f < frames; f++) {
         const l = view.getInt16(24 + f * 4, true) / 32768.0;
         const r = view.getInt16(24 + f * 4 + 2, true) / 32768.0;
         const mid = 0.5 * (l + r), side = 0.5 * (l - r) * widthFactor;
-        dstL[f] = Math.max(-1, Math.min(1, mid + side));
-        dstR[f] = Math.max(-1, Math.min(1, mid - side));
+        dstL[coalLen + f] = Math.max(-1, Math.min(1, mid + side));
+        dstR[coalLen + f] = Math.max(-1, Math.min(1, mid - side));
       }
     } else {
       for (let c = 0; c < ch; c++) {
-        const dst = ab.getChannelData(c);
-        for (let f = 0; f < frames; f++) dst[f] = view.getInt16(24 + (f * ch + c) * 2, true) / 32768.0;
+        const dst = coalBufs[c];
+        for (let f = 0; f < frames; f++) {
+          dst[coalLen + f] = view.getInt16(24 + (f * ch + c) * 2, true) / 32768.0;
+        }
       }
     }
+    coalLen += frames;
 
-    const currentTime = ctx.currentTime;
-    if (nextTime < currentTime + 0.005 || nextTime > currentTime + targetLeadSec + 0.035) {
-      nextTime = currentTime + targetLeadSec;
+    if (coalLen >= targetCoal) {
+      flushCoalesced(false);
     }
-    const src = ctx.createBufferSource();
-    src.buffer = ab;
-    src.connect(bassNode);
-    src.start(nextTime);
-    updateLatency(view, performance.now(), (nextTime - currentTime) * 1000);
-    nextTime += ab.duration;
+
     pkts++;
     if ((pkts & 31) === 0) $('stats').textContent = pkts + ' packets · ' + sr + ' Hz · ' + ch + ' ch';
   };
