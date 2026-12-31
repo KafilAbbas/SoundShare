@@ -16,6 +16,7 @@ namespace SoundShare.App.ViewModels;
 public sealed class MainViewModel : ObservableObject, IDisposable
 {
     private readonly FanOutEngine _engine = new();
+    private readonly RelayClient _relayClient = new();
     private readonly AppSettings _settings;
     private readonly HashSet<string> _appliedIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _timer;
@@ -54,6 +55,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _selectVirtual71Command;
     private readonly RelayCommand _selectVirtual714Command;
     private readonly RelayCommand _toggleNetworkStreamCommand;
+    private readonly RelayCommand _toggleRelayServerCommand;
+    private readonly RelayCommand _copyRelayUrlCommand;
+    private readonly RelayCommand _generateRelayPasswordCommand;
+    private readonly RelayCommand _setRelayHostModeCommand;
+    private readonly RelayCommand _setRelayClientModeCommand;
+    private readonly RelayCommand _toggleRelayClientCommand;
 
     private bool _dspEnabled = true;
     private AudioProfile _selectedProfile = AudioProfile.Flat;
@@ -70,6 +77,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private string _networkPort = "48100";
     private bool _networkStreaming;
     private string _networkStatusText = "Idle";
+    private string _relayPort = "48200";
+    private string _relayPin = string.Empty;
+    private bool _relayRunning;
+    private string _relayUrl = string.Empty;
+    private string _relayStatusText = "Off — start to connect phones or client PCs";
+    private string _relayClientsText = "0 clients";
+    private bool _isRelayClientMode;
+    private string _clientHost = string.Empty;
+    private string _clientPort = "48200";
+    private string _clientPassword = string.Empty;
+    private bool _clientFanOutBluetooth;
+    private bool _clientRunning;
+    private string _clientStatusText = "Enter host IP/URL and server password";
 
     public MainViewModel()
     {
@@ -92,6 +112,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _selectVirtual71Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual71));
         _selectVirtual714Command = new RelayCommand(() => ApplySpatialMode(SpatialMode.Virtual714));
         _toggleNetworkStreamCommand = new RelayCommand(ToggleNetworkStream);
+        _toggleRelayServerCommand = new RelayCommand(ToggleRelayServer);
+        _copyRelayUrlCommand = new RelayCommand(CopyRelayUrl, () => _relayRunning && !string.IsNullOrEmpty(_relayUrl));
+        _generateRelayPasswordCommand = new RelayCommand(GenerateRelayPassword, () => !_relayRunning);
+        _setRelayHostModeCommand = new RelayCommand(() => IsRelayClientMode = false);
+        _setRelayClientModeCommand = new RelayCommand(() => IsRelayClientMode = true);
+        _toggleRelayClientCommand = new RelayCommand(ToggleRelayClient);
         _followDefault = _settings.FollowDefault;
         _muteSource = _settings.MuteSource;
         _engine.MuteSource = _muteSource;
@@ -99,6 +125,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var net = _settings.Network ?? new NetworkStreamSettings();
         _networkHost = string.IsNullOrWhiteSpace(net.Host) ? "127.0.0.1" : net.Host;
         _networkPort = (net.Port is >= 1 and <= 65535 ? net.Port : 48100).ToString();
+
+        var relay = _settings.Relay ?? new RelayServerSettings();
+        _relayPort = (relay.Port is >= 1 and <= 65535 ? relay.Port : 48200).ToString();
+        var savedPassword = !string.IsNullOrWhiteSpace(relay.Password) ? relay.Password : relay.Pin;
+        _relayPin = !string.IsNullOrWhiteSpace(savedPassword) && savedPassword.Trim().Length >= RelayServer.MinPasswordLength
+            ? savedPassword.Trim()
+            : RelayServer.GeneratePassword(8);
+        _clientHost = relay.LastConnectHost ?? string.Empty;
+        _clientPort = (relay.LastConnectPort is >= 1 and <= 65535 ? relay.LastConnectPort : 48200).ToString();
+        _clientFanOutBluetooth = relay.FanOutBluetoothOnClient;
 
         LoadDspSettings();
         LoadSpatialSettings();
@@ -146,6 +182,226 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand SelectVirtual714Command => _selectVirtual714Command;
 
     public RelayCommand ToggleNetworkStreamCommand => _toggleNetworkStreamCommand;
+
+    public RelayCommand ToggleRelayServerCommand => _toggleRelayServerCommand;
+
+    public RelayCommand CopyRelayUrlCommand => _copyRelayUrlCommand;
+
+    public RelayCommand GenerateRelayPasswordCommand => _generateRelayPasswordCommand;
+
+    public RelayCommand SetRelayHostModeCommand => _setRelayHostModeCommand;
+
+    public RelayCommand SetRelayClientModeCommand => _setRelayClientModeCommand;
+
+    public RelayCommand ToggleRelayClientCommand => _toggleRelayClientCommand;
+
+    public bool IsRelayClientMode
+    {
+        get => _isRelayClientMode;
+        set
+        {
+            if (!Set(ref _isRelayClientMode, value))
+            {
+                return;
+            }
+
+            Raise(nameof(IsRelayHostMode));
+        }
+    }
+
+    public bool IsRelayHostMode => !_isRelayClientMode;
+
+    public string ClientHost
+    {
+        get => _clientHost;
+        set
+        {
+            if (Set(ref _clientHost, value))
+            {
+                MarkDirty();
+            }
+        }
+    }
+
+    public string ClientPort
+    {
+        get => _clientPort;
+        set
+        {
+            if (Set(ref _clientPort, value))
+            {
+                MarkDirty();
+            }
+        }
+    }
+
+    public string ClientPassword
+    {
+        get => _clientPassword;
+        set => Set(ref _clientPassword, value);
+    }
+
+    public bool ClientFanOutBluetooth
+    {
+        get => _clientFanOutBluetooth;
+        set
+        {
+            if (Set(ref _clientFanOutBluetooth, value))
+            {
+                MarkDirty();
+            }
+        }
+    }
+
+    public bool ClientRunning
+    {
+        get => _clientRunning;
+        private set
+        {
+            if (Set(ref _clientRunning, value))
+            {
+                Raise(nameof(ClientCanEdit));
+                Raise(nameof(ClientButtonLabel));
+            }
+        }
+    }
+
+    public bool ClientCanEdit => !_clientRunning;
+
+    public string ClientButtonLabel => _clientRunning ? "Disconnect" : "Connect & Play";
+
+    public string ClientStatusText
+    {
+        get => _clientStatusText;
+        private set => Set(ref _clientStatusText, value);
+    }
+
+    public string RelayPort
+    {
+        get => _relayPort;
+        set
+        {
+            if (Set(ref _relayPort, value))
+            {
+                MarkDirty();
+            }
+        }
+    }
+
+    public string RelayPin
+    {
+        get => _relayPin;
+        set
+        {
+            if (Set(ref _relayPin, value))
+            {
+                Raise(nameof(RelayPasswordHintText));
+                Raise(nameof(RelayPasswordHintBrush));
+                MarkDirty();
+            }
+        }
+    }
+
+    public string RelayPasswordHintText
+    {
+        get
+        {
+            if (_relayRunning)
+            {
+                return "Stop server to change the password.";
+            }
+
+            var len = (_relayPin ?? string.Empty).Trim().Length;
+            if (len < RelayServer.MinPasswordLength)
+            {
+                return $"Need at least {RelayServer.MinPasswordLength} characters — type your own or click New.";
+            }
+
+            if (len > RelayServer.MaxPasswordLength)
+            {
+                return $"Password must be {RelayServer.MaxPasswordLength} characters or fewer.";
+            }
+
+            return "Ready — guests must enter this password to stream audio.";
+        }
+    }
+
+    public Brush RelayPasswordHintBrush
+    {
+        get
+        {
+            if (_relayRunning)
+            {
+                return HintBrush;
+            }
+
+            var len = (_relayPin ?? string.Empty).Trim().Length;
+            return len < RelayServer.MinPasswordLength || len > RelayServer.MaxPasswordLength
+                ? WarnBrush
+                : HintBrush;
+        }
+    }
+
+    public bool RelayRunning
+    {
+        get => _relayRunning;
+        private set
+        {
+            if (Set(ref _relayRunning, value))
+            {
+                Raise(nameof(RelayCanEdit));
+                Raise(nameof(RelayButtonLabel));
+                Raise(nameof(RelayPasswordHintText));
+                Raise(nameof(RelayPasswordHintBrush));
+                _copyRelayUrlCommand.RaiseCanExecuteChanged();
+                _generateRelayPasswordCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool RelayCanEdit => !_relayRunning;
+
+    public string RelayButtonLabel => _relayRunning ? "Stop server" : "Start Relay Server";
+
+    public string RelayUrl
+    {
+        get => _relayUrl;
+        private set
+        {
+            if (Set(ref _relayUrl, value))
+            {
+                _copyRelayUrlCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public string RelayStatusText
+    {
+        get => _relayStatusText;
+        private set => Set(ref _relayStatusText, value);
+    }
+
+    public string RelayClientsText
+    {
+        get => _relayClientsText;
+        private set => Set(ref _relayClientsText, value);
+    }
+
+    public string BluetoothBadgeText =>
+        $"BT {_engine.EnabledBluetoothCount} / {FanOutEngine.MaxDirectBluetoothOutputs}";
+
+    public Brush BluetoothBadgeBrush
+    {
+        get
+        {
+            var bt = _engine.EnabledBluetoothCount;
+            return bt >= FanOutEngine.MaxDirectBluetoothOutputs
+                ? ErrorBrush
+                : bt == FanOutEngine.MaxDirectBluetoothOutputs - 1
+                    ? WarnBrush
+                    : HintBrush;
+        }
+    }
 
     public string NetworkHost
     {
@@ -703,6 +959,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         _timer.Stop();
         Persist();
+        _relayClient.Dispose();
         _engine.DevicesChanged -= OnEngineDevicesChanged;
         _engine.Stopped -= OnEngineStopped;
         _engine.Dispose();
@@ -713,6 +970,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (_isRunning)
         {
             Stop();
+            return;
+        }
+
+        if (_clientRunning)
+        {
+            ErrorText = "Disconnect the Relay Client before starting host capture (prevents echo feedback).";
             return;
         }
 
@@ -838,6 +1101,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (!desiredIds.Contains(Devices[i].Id))
             {
                 Devices[i].Edited -= OnDeviceEdited;
+                Devices[i].LimitBlocked -= OnDeviceLimitBlocked;
                 Devices.RemoveAt(i);
             }
         }
@@ -858,6 +1122,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 var vm = new DeviceViewModel(_engine, info);
                 vm.Edited += OnDeviceEdited;
+                vm.LimitBlocked += OnDeviceLimitBlocked;
                 Devices.Insert(i, vm);
             }
         }
@@ -865,6 +1130,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DeviceCountText = Devices.Count.ToString();
         Raise(nameof(IsEmpty));
         Raise(nameof(RoleSummaryText));
+        Raise(nameof(BluetoothBadgeText));
+        Raise(nameof(BluetoothBadgeBrush));
         RefreshVirtualState();
     }
 
@@ -1019,7 +1286,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private void OnDeviceEdited()
     {
         Raise(nameof(RoleSummaryText));
+        Raise(nameof(BluetoothBadgeText));
+        Raise(nameof(BluetoothBadgeBrush));
         MarkDirty();
+    }
+
+    private void OnDeviceLimitBlocked(string message)
+    {
+        ErrorText = message;
+        Raise(nameof(BluetoothBadgeText));
+        Raise(nameof(BluetoothBadgeBrush));
     }
 
     private void MarkDirty() => _settingsDirty = true;
@@ -1106,6 +1382,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 : $"{netStats.PacketsSent} pkts sent";
         }
 
+        if (_relayRunning)
+        {
+            var rs = _engine.GetRelayServerStats();
+            RelayClientsText = $"{rs.ClientCount} client{(rs.ClientCount == 1 ? "" : "s")}";
+            RelayStatusText = rs.TotalDroppedPackets > 0
+                ? $"{rs.TotalPacketsSent} pkts · {rs.TotalDroppedPackets} drops"
+                : $"{rs.TotalPacketsSent} pkts relayed";
+        }
+
+        if (_clientRunning)
+        {
+            var cs = _relayClient.GetStats();
+            ClientStatusText = cs.Connected
+                ? $"{cs.StatusText} · {cs.PacketsReceived} pkts"
+                : cs.StatusText;
+            if (!_relayClient.IsRunning && !cs.Connected && cs.Error is not null)
+            {
+                ClientRunning = false;
+            }
+        }
+
         if (_settingsDirty && (DateTime.UtcNow - _lastSave).TotalMilliseconds > 800)
         {
             Persist();
@@ -1146,6 +1443,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Host = string.IsNullOrWhiteSpace(_networkHost) ? "127.0.0.1" : _networkHost.Trim(),
             Port = int.TryParse(_networkPort, out var port) && port is >= 1 and <= 65535 ? port : 48100,
             Role = nameof(OutputRole.Mirror)
+        };
+        _settings.Relay = new RelayServerSettings
+        {
+            Port = int.TryParse(_relayPort, out var rPort) && rPort is >= 1 and <= 65535 ? rPort : 48200,
+            Password = string.IsNullOrWhiteSpace(_relayPin) ? null : _relayPin.Trim(),
+            Pin = null,
+            LastConnectHost = string.IsNullOrWhiteSpace(_clientHost) ? null : _clientHost.Trim(),
+            LastConnectPort = int.TryParse(_clientPort, out var cPort) && cPort is >= 1 and <= 65535 ? cPort : 48200,
+            FanOutBluetoothOnClient = _clientFanOutBluetooth
         };
 
         _settings.Save();
@@ -1310,6 +1616,144 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             NetworkStreaming = false;
             NetworkStatusText = ex.Message;
+        }
+    }
+
+    private void ToggleRelayServer()
+    {
+        if (_relayRunning)
+        {
+            _engine.StopRelayServer();
+            RelayRunning = false;
+            RelayUrl = string.Empty;
+            RelayClientsText = "0 clients";
+            RelayStatusText = "Off — start to connect phones or client PCs";
+            return;
+        }
+
+        if (_clientRunning)
+        {
+            RelayStatusText = "Disconnect the Relay Client before starting a Relay Server.";
+            return;
+        }
+
+        if (!int.TryParse(_relayPort, out var port) || port is < 1 or > 65535)
+        {
+            RelayStatusText = "Invalid port (1-65535)";
+            return;
+        }
+
+        var trimmedPwd = (_relayPin ?? string.Empty).Trim();
+        if (trimmedPwd.Length < RelayServer.MinPasswordLength)
+        {
+            RelayStatusText = $"Password must be at least {RelayServer.MinPasswordLength} characters";
+            return;
+        }
+
+        if (trimmedPwd.Length > RelayServer.MaxPasswordLength)
+        {
+            RelayStatusText = $"Password must be at most {RelayServer.MaxPasswordLength} characters";
+            return;
+        }
+
+        try
+        {
+            _engine.StartRelayServer(port, trimmedPwd);
+            var stats = _engine.GetRelayServerStats();
+            RelayUrl = stats.Url ?? $"http://127.0.0.1:{port}";
+            RelayRunning = true;
+            RelayClientsText = "0 clients";
+            RelayStatusText = "Protected — share URL & password with clients";
+            ErrorText = null;
+            MarkDirty();
+        }
+        catch (Exception ex)
+        {
+            RelayRunning = false;
+            RelayUrl = string.Empty;
+            RelayStatusText = "Failed: " + ex.Message;
+        }
+    }
+
+    private void GenerateRelayPassword()
+    {
+        if (_relayRunning)
+        {
+            return;
+        }
+
+        RelayPin = RelayServer.GeneratePassword(8);
+        RelayStatusText = "New password generated — start server when ready";
+    }
+
+    private void ToggleRelayClient()
+    {
+        if (_clientRunning)
+        {
+            _relayClient.Stop();
+            ClientRunning = false;
+            ClientStatusText = "Disconnected";
+            return;
+        }
+
+        if (_isRunning || _relayRunning)
+        {
+            ClientStatusText = "Stop sharing and stop Relay Server before connecting as a client (prevents echo feedback).";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_clientHost))
+        {
+            ClientStatusText = "Enter the host server IP or URL first";
+            return;
+        }
+
+        if (!int.TryParse(_clientPort, out var port) || port is < 1 or > 65535)
+        {
+            ClientStatusText = "Invalid port (1-65535)";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_clientPassword))
+        {
+            ClientStatusText = "Password is required to connect";
+            return;
+        }
+
+        if (_clientPassword.Trim().Length > RelayServer.MaxPasswordLength)
+        {
+            ClientStatusText = $"Password must be at most {RelayServer.MaxPasswordLength} characters";
+            return;
+        }
+
+        try
+        {
+            _relayClient.Start(_clientHost, port, _clientPassword, _clientFanOutBluetooth);
+            ClientRunning = true;
+            ClientStatusText = "Connecting & authenticating…";
+            MarkDirty();
+        }
+        catch (Exception ex)
+        {
+            ClientRunning = false;
+            ClientStatusText = ex.Message;
+        }
+    }
+
+    private void CopyRelayUrl()
+    {
+        if (string.IsNullOrEmpty(_relayUrl))
+        {
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(_relayUrl);
+            RelayStatusText = "URL copied — open it on any phone or PC";
+        }
+        catch
+        {
         }
     }
 }

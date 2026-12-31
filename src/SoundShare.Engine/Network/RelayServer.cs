@@ -1,0 +1,1641 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using SoundShare.Engine.Spatial;
+
+namespace SoundShare.Engine.Network;
+
+public readonly record struct RelayClientInfo(
+    string Id,
+    string RemoteEndPoint,
+    long PacketsSent,
+    long DroppedPackets,
+    DateTime ConnectedUtc);
+
+public readonly record struct RelayServerStats(
+    bool Active,
+    int Port,
+    string? Url,
+    int ClientCount,
+    long TotalPacketsSent,
+    long TotalDroppedPackets,
+    string? Error,
+    IReadOnlyList<RelayClientInfo> Clients);
+
+/// <summary>
+/// Zero-admin built-in HTTP + RFC 6455 WebSocket audio relay server.
+/// Lets phones, tablets, or companion PCs join over local Wi-Fi/LAN with mandatory
+/// password authentication (PBKDF2-SHA256 + short-lived single-use session tokens
+/// for browser WebSockets) so users can attach extra Bluetooth headphones/speakers to
+/// clients once the host PC reaches its 4-Bluetooth-device stability limit.
+/// </summary>
+public sealed class RelayServer : IDisposable
+{
+    public const int DefaultPort = 48200;
+    public const int MinPasswordLength = 4;
+    public const int MaxPasswordLength = 64;
+    public const int MaxClients = 32;
+
+    private const int MaxPendingConnections = 32;
+    private const int MaxTrackedAuthIps = 512;
+    private const int MaxSessionTokens = 128;
+    private const int MaxFailedAuthAttempts = 5;
+    private const int PasswordHashIterations = 100_000;
+    private const int ClientQueueCapacity = 10;
+    private const int EncodeQueueCapacity = 16;
+    private const int MaxHeaderBytes = 4096;
+    private const int MaxClientFramePayload = 1024;
+    private const int MaxPacketPayload = AudioStreamServer.MaxPacketBytes;
+    private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    private static readonly TimeSpan AuthLockoutDuration = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan AuthAttemptRetention = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan SessionTokenTtl = TimeSpan.FromMinutes(5);
+
+    private sealed class AuthAttemptState
+    {
+        public int FailedCount;
+        public DateTime LockoutUntilUtc;
+        public DateTime LastFailedUtc;
+    }
+
+    private readonly record struct SessionTokenEntry(string RemoteIp, DateTime ExpiresUtc);
+
+    private readonly record struct BroadcastChunk(
+        float[] Buffer,
+        int SampleCount,
+        int SampleRate,
+        int Channels,
+        OutputRole Role);
+
+    private sealed class ClientSession : IDisposable
+    {
+        public readonly string Id = Guid.NewGuid().ToString("N")[..8];
+        public readonly TcpClient Tcp;
+        public readonly NetworkStream Stream;
+        public readonly string RemoteEndPoint;
+        public readonly DateTime ConnectedUtc = DateTime.UtcNow;
+        public readonly SemaphoreSlim WriteLock = new(1, 1);
+        public readonly Channel<byte[]> SendQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(ClientQueueCapacity)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = false,
+            SingleWriter = false
+        });
+        public long PacketsSent;
+        public long DroppedPackets;
+        public int Closed;
+
+        public ClientSession(TcpClient tcp)
+        {
+            Tcp = tcp;
+            Tcp.NoDelay = true;
+            Stream = tcp.GetStream();
+            RemoteEndPoint = tcp.Client.RemoteEndPoint?.ToString() ?? "unknown";
+        }
+
+        public void EnqueueFrame(byte[] wsFrame)
+        {
+            if (Volatile.Read(ref Closed) != 0)
+            {
+                return;
+            }
+
+            // Drop oldest deterministically so drop counters are accurate and producers never block.
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (SendQueue.Writer.TryWrite(wsFrame))
+                {
+                    return;
+                }
+
+                if (Volatile.Read(ref Closed) != 0)
+                {
+                    return;
+                }
+
+                if (SendQueue.Reader.TryRead(out _))
+                {
+                    Interlocked.Increment(ref DroppedPackets);
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+        public void CloseTransport()
+        {
+            if (Interlocked.Exchange(ref Closed, 1) != 0)
+            {
+                return;
+            }
+
+            SendQueue.Writer.TryComplete();
+            try { Stream.Dispose(); } catch { }
+            try { Tcp.Dispose(); } catch { }
+        }
+
+        public void Dispose()
+        {
+            CloseTransport();
+            WriteLock.Dispose();
+        }
+    }
+
+    private readonly object _gate = new();
+    private readonly ConcurrentDictionary<string, ClientSession> _clients = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, AuthAttemptState> _authAttempts = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SessionTokenEntry> _sessionTokens = new(StringComparer.Ordinal);
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+    private Channel<BroadcastChunk>? _encodeQueue;
+    private Task? _encodeTask;
+    private TcpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private Task? _acceptTask;
+    private int _port = DefaultPort;
+    private byte[]? _passwordSalt;
+    private byte[]? _passwordHash;
+    private string? _primaryUrl;
+    private string? _lastError;
+    private uint _sequence;
+    private long _totalSent;
+    private long _totalDropped;
+    private int _clientCount;
+    private int _pendingConnections;
+    private int _disposed;
+
+    internal TimeSpan HeaderReadTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    public bool IsActive
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _listener is not null;
+            }
+        }
+    }
+
+    public int ClientCount => Volatile.Read(ref _clientCount);
+
+    public int BoundPort
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _port;
+            }
+        }
+    }
+
+    public string? PrimaryUrl
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _primaryUrl;
+            }
+        }
+    }
+
+    public void Start(int port = DefaultPort, string? password = null)
+    {
+        if (port is < 0 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), "Port must be between 0 and 65535.");
+        }
+
+        var trimmedPassword = password?.Trim() ?? string.Empty;
+        if (trimmedPassword.Length < MinPasswordLength)
+        {
+            throw new ArgumentException($"Server password must be at least {MinPasswordLength} characters.", nameof(password));
+        }
+
+        if (trimmedPassword.Length > MaxPasswordLength)
+        {
+            throw new ArgumentException($"Server password must be at most {MaxPasswordLength} characters.", nameof(password));
+        }
+
+        Stop();
+
+        var salt = RandomNumberGenerator.GetBytes(16);
+        var hash = HashPassword(trimmedPassword, salt);
+
+        var listener = new TcpListener(IPAddress.Any, port);
+        CancellationTokenSource? cts = null;
+        try
+        {
+            listener.Start(backlog: 32);
+
+            var actualPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var addresses = GetLocalLanAddresses();
+            var hostIp = addresses.FirstOrDefault() ?? "127.0.0.1";
+            cts = new CancellationTokenSource();
+
+            var encodeQueue = Channel.CreateBounded<BroadcastChunk>(new BoundedChannelOptions(EncodeQueueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = false,
+                SingleWriter = false
+            });
+
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                _listener = listener;
+                _cts = cts;
+                _encodeQueue = encodeQueue;
+                _port = actualPort;
+                _passwordSalt = salt;
+                _passwordHash = hash;
+                _authAttempts.Clear();
+                _sessionTokens.Clear();
+                _primaryUrl = $"http://{hostIp}:{actualPort}";
+                _lastError = null;
+                _sequence = 0;
+                _totalSent = 0;
+                _totalDropped = 0;
+                _clock.Restart();
+                _encodeTask = Task.Run(() => BroadcastWorkerLoopAsync(encodeQueue, cts.Token));
+                _acceptTask = Task.Run(() => AcceptLoopAsync(listener, cts.Token));
+            }
+        }
+        catch
+        {
+            try { listener.Stop(); } catch { }
+            cts?.Dispose();
+            throw;
+        }
+    }
+
+    public void Stop()
+    {
+        TcpListener? listener;
+        CancellationTokenSource? cts;
+        Task? acceptTask;
+        Task? encodeTask;
+        Channel<BroadcastChunk>? encodeQueue;
+
+        lock (_gate)
+        {
+            listener = _listener;
+            _listener = null;
+            cts = _cts;
+            _cts = null;
+            acceptTask = _acceptTask;
+            _acceptTask = null;
+            encodeTask = _encodeTask;
+            _encodeTask = null;
+            encodeQueue = _encodeQueue;
+            _encodeQueue = null;
+            _primaryUrl = null;
+            _sessionTokens.Clear();
+        }
+
+        encodeQueue?.Writer.TryComplete();
+        cts?.Cancel();
+        try { listener?.Stop(); } catch { }
+
+        foreach (var pair in _clients.ToArray())
+        {
+            if (_clients.TryRemove(pair.Key, out var client))
+            {
+                Interlocked.Decrement(ref _clientCount);
+                client.Dispose();
+            }
+        }
+
+        if (acceptTask is not null)
+        {
+            try { acceptTask.Wait(500); } catch { }
+        }
+
+        if (encodeTask is not null)
+        {
+            try { encodeTask.Wait(500); } catch { }
+        }
+
+        if (encodeQueue is not null)
+        {
+            while (encodeQueue.Reader.TryRead(out var leftover))
+            {
+                ArrayPool<float>.Shared.Return(leftover.Buffer);
+            }
+        }
+
+        cts?.Dispose();
+    }
+
+    /// <summary>
+    /// Enqueues float PCM samples onto the background relay encoder without blocking
+    /// or performing packet quantization / WebSocket framing on the real-time audio thread.
+    /// </summary>
+    public void BroadcastFloatSamples(float[] samples, int sampleCount, int sampleRate, int channels, OutputRole role = OutputRole.Mirror)
+    {
+        if (Volatile.Read(ref _clientCount) <= 0 || sampleCount <= 0 || sampleRate <= 0 || channels <= 0)
+        {
+            return;
+        }
+
+        var clampedSamples = Math.Min(sampleCount, samples.Length);
+        var totalFrames = clampedSamples / channels;
+        if (totalFrames <= 0)
+        {
+            return;
+        }
+
+        var queue = _encodeQueue;
+        if (queue is null)
+        {
+            return;
+        }
+
+        var usableSamples = totalFrames * channels;
+        var rented = ArrayPool<float>.Shared.Rent(usableSamples);
+        samples.AsSpan(0, usableSamples).CopyTo(rented);
+
+        var chunk = new BroadcastChunk(rented, usableSamples, sampleRate, channels, role);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (queue.Writer.TryWrite(chunk))
+            {
+                return;
+            }
+
+            if (queue.Reader.TryRead(out var dropped))
+            {
+                ArrayPool<float>.Shared.Return(dropped.Buffer);
+                Interlocked.Increment(ref _totalDropped);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        ArrayPool<float>.Shared.Return(rented);
+    }
+
+    private async Task BroadcastWorkerLoopAsync(Channel<BroadcastChunk> queue, CancellationToken token)
+    {
+        try
+        {
+            await foreach (var chunk in queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
+            {
+                try
+                {
+                    EncodeAndFanOutChunk(chunk);
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(chunk.Buffer);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            lock (_gate) { _lastError = ex.Message; }
+        }
+        finally
+        {
+            while (queue.Reader.TryRead(out var leftover))
+            {
+                ArrayPool<float>.Shared.Return(leftover.Buffer);
+            }
+        }
+    }
+
+    private void EncodeAndFanOutChunk(in BroadcastChunk chunk)
+    {
+        if (Volatile.Read(ref _clientCount) <= 0)
+        {
+            return;
+        }
+
+        var channels = chunk.Channels;
+        var sampleRate = chunk.SampleRate;
+        var wireChannels = Math.Min(channels, 2);
+        var totalFrames = chunk.SampleCount / channels;
+        if (totalFrames <= 0)
+        {
+            return;
+        }
+
+        var frameBytes = wireChannels * 2;
+        var maxFramesPerPacket = Math.Max(1, (MaxPacketPayload - AudioStreamServer.HeaderSize) / frameBytes);
+
+        // Downmix multi-channel beds cleanly to stereo via BedRouter so every client gets balanced sound.
+        float[]? stereoScratch = null;
+        ReadOnlySpan<float> sourceSpan;
+        int effectiveChannels;
+
+        if (channels >= 6)
+        {
+            stereoScratch = ArrayPool<float>.Shared.Rent(totalFrames * 2);
+            var span = stereoScratch.AsSpan(0, totalFrames * 2);
+            for (var f = 0; f < totalFrames; f++)
+            {
+                BedRouter.RouteFrame(
+                    chunk.Buffer.AsSpan(f * channels, channels),
+                    channels,
+                    OutputRole.Mirror,
+                    span.Slice(f * 2, 2));
+            }
+            sourceSpan = span;
+            effectiveChannels = 2;
+        }
+        else
+        {
+            sourceSpan = chunk.Buffer.AsSpan(0, totalFrames * channels);
+            effectiveChannels = channels;
+        }
+
+        var ssarBuffer = ArrayPool<byte>.Shared.Rent(MaxPacketPayload);
+        try
+        {
+            var frameOffset = 0;
+            var timestampUs = (ulong)(_clock.Elapsed.TotalMilliseconds * 1000.0);
+
+            while (frameOffset < totalFrames)
+            {
+                var frames = Math.Min(maxFramesPerPacket, totalFrames - frameOffset);
+                var seq = unchecked((uint)Interlocked.Increment(ref _sequence));
+                var ssarLen = AudioStreamServer.EncodePcm16Packet(
+                    ssarBuffer,
+                    sourceSpan.Slice(frameOffset * effectiveChannels, frames * effectiveChannels),
+                    effectiveChannels,
+                    wireChannels,
+                    frames,
+                    seq,
+                    timestampUs,
+                    (uint)sampleRate,
+                    chunk.Role);
+
+                // Compute exact frame length up front to allocate one immutable buffer with zero Array.Resize copy.
+                var headerLen = ssarLen <= 125 ? 2 : ssarLen <= 65535 ? 4 : 10;
+                var wsFrame = new byte[headerLen + ssarLen];
+                EncodeWebSocketFrame(wsFrame, ssarBuffer.AsSpan(0, ssarLen), opcode: 0x02);
+
+                foreach (var client in _clients.Values)
+                {
+                    client.EnqueueFrame(wsFrame);
+                }
+
+                frameOffset += frames;
+                timestampUs += (ulong)(frames * 1_000_000L / sampleRate);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(ssarBuffer);
+            if (stereoScratch is not null)
+            {
+                ArrayPool<float>.Shared.Return(stereoScratch);
+            }
+        }
+    }
+
+    public RelayServerStats GetStats()
+    {
+        var list = _clients.Values
+            .Select(c => new RelayClientInfo(
+                c.Id,
+                c.RemoteEndPoint,
+                Interlocked.Read(ref c.PacketsSent),
+                Interlocked.Read(ref c.DroppedPackets),
+                c.ConnectedUtc))
+            .OrderBy(c => c.ConnectedUtc)
+            .ToList();
+
+        lock (_gate)
+        {
+            return new RelayServerStats(
+                _listener is not null,
+                _port,
+                _primaryUrl,
+                list.Count,
+                Interlocked.Read(ref _totalSent),
+                Interlocked.Read(ref _totalDropped),
+                _lastError,
+                list);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Stop();
+    }
+
+    public static IReadOnlyList<string> GetLocalLanAddresses()
+    {
+        var results = new List<string>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up ||
+                    ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        !IPAddress.IsLoopback(ua.Address))
+                    {
+                        var text = ua.Address.ToString();
+                        if (!text.StartsWith("169.254.", StringComparison.Ordinal))
+                        {
+                            results.Add(text);
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return results;
+    }
+
+    public static string GeneratePassword(int length = 8)
+    {
+        // Ambiguity-free alphanumeric alphabet (excludes 0/O, 1/I/l).
+        const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+        var safeLen = Math.Clamp(length, MinPasswordLength, 32);
+        var chars = new char[safeLen];
+        for (var i = 0; i < safeLen; i++)
+        {
+            chars[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+        }
+        return new string(chars);
+    }
+
+    internal static byte[] HashPassword(string password, byte[] salt) =>
+        Rfc2898DeriveBytes.Pbkdf2(
+            Encoding.UTF8.GetBytes(password),
+            salt,
+            PasswordHashIterations,
+            HashAlgorithmName.SHA256,
+            32);
+
+    public bool VerifyPassword(string? candidate)
+    {
+        if (string.IsNullOrEmpty(candidate))
+        {
+            return false;
+        }
+
+        var trimmed = candidate.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > MaxPasswordLength)
+        {
+            return false;
+        }
+
+        byte[]? salt;
+        byte[]? expectedHash;
+        lock (_gate)
+        {
+            salt = _passwordSalt;
+            expectedHash = _passwordHash;
+        }
+
+        if (salt is null || expectedHash is null)
+        {
+            return false;
+        }
+
+        var actualHash = HashPassword(trimmed, salt);
+        return CryptographicOperations.FixedTimeEquals(actualHash, expectedHash);
+    }
+
+    private string IssueSessionToken(string remoteIp)
+    {
+        var now = DateTime.UtcNow;
+        PruneSessionTokens(now);
+
+        if (_sessionTokens.Count >= MaxSessionTokens)
+        {
+            var oldest = _sessionTokens.OrderBy(kv => kv.Value.ExpiresUtc).FirstOrDefault();
+            if (!string.IsNullOrEmpty(oldest.Key))
+            {
+                _sessionTokens.TryRemove(oldest.Key, out _);
+            }
+        }
+
+        var bytes = RandomNumberGenerator.GetBytes(24);
+        var token = Convert.ToBase64String(bytes)
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
+
+        _sessionTokens[token] = new SessionTokenEntry(remoteIp, now + SessionTokenTtl);
+        return token;
+    }
+
+    private bool ConsumeSessionToken(string? token, string remoteIp)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        PruneSessionTokens(now);
+
+        if (!_sessionTokens.TryRemove(token, out var entry))
+        {
+            return false;
+        }
+
+        return entry.ExpiresUtc > now &&
+               string.Equals(entry.RemoteIp, remoteIp, StringComparison.Ordinal);
+    }
+
+    private void PruneSessionTokens(DateTime nowUtc)
+    {
+        foreach (var pair in _sessionTokens)
+        {
+            if (pair.Value.ExpiresUtc <= nowUtc)
+            {
+                _sessionTokens.TryRemove(pair.Key, out _);
+            }
+        }
+    }
+
+    private void PruneAuthAttempts(DateTime nowUtc)
+    {
+        foreach (var pair in _authAttempts)
+        {
+            var state = pair.Value;
+            bool remove;
+            lock (state)
+            {
+                remove = state.LockoutUntilUtc <= nowUtc &&
+                         nowUtc - state.LastFailedUtc > AuthAttemptRetention;
+            }
+
+            if (remove)
+            {
+                _authAttempts.TryRemove(pair.Key, out _);
+            }
+        }
+    }
+
+    private bool IsIpLockedOut(string ip)
+    {
+        if (!_authAttempts.TryGetValue(ip, out var state))
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        lock (state)
+        {
+            if (state.LockoutUntilUtc > now)
+            {
+                return true;
+            }
+
+            if (state.LockoutUntilUtc != DateTime.MinValue)
+            {
+                state.FailedCount = 0;
+                state.LockoutUntilUtc = DateTime.MinValue;
+            }
+            return false;
+        }
+    }
+
+    private bool CheckAuthWithRateLimit(string ip, string? candidate, out string failStatus, out string failMessage)
+    {
+        var now = DateTime.UtcNow;
+        if (_authAttempts.Count > 32)
+        {
+            PruneAuthAttempts(now);
+        }
+
+        if (IsIpLockedOut(ip))
+        {
+            failStatus = "429 Too Many Requests";
+            failMessage = "Too many failed attempts. Wait 30 seconds and try again.";
+            return false;
+        }
+
+        if (VerifyPassword(candidate))
+        {
+            _authAttempts.TryRemove(ip, out _);
+            failStatus = string.Empty;
+            failMessage = string.Empty;
+            return true;
+        }
+
+        if (_authAttempts.Count >= MaxTrackedAuthIps && !_authAttempts.ContainsKey(ip))
+        {
+            PruneAuthAttempts(now);
+            if (_authAttempts.Count >= MaxTrackedAuthIps)
+            {
+                failStatus = "429 Too Many Requests";
+                failMessage = "Too many authentication requests. Try again shortly.";
+                return false;
+            }
+        }
+
+        var state = _authAttempts.GetOrAdd(ip, _ => new AuthAttemptState());
+        lock (state)
+        {
+            state.LastFailedUtc = now;
+            state.FailedCount++;
+            if (state.FailedCount >= MaxFailedAuthAttempts)
+            {
+                state.LockoutUntilUtc = now + AuthLockoutDuration;
+                failStatus = "429 Too Many Requests";
+                failMessage = "Too many failed attempts. Wait 30 seconds and try again.";
+                return false;
+            }
+        }
+
+        failStatus = "401 Unauthorized";
+        failMessage = "Wrong password.";
+        return false;
+    }
+
+    public static string ComputeWebSocketAcceptKey(string secWebSocketKey)
+    {
+        var combined = secWebSocketKey.Trim() + WebSocketGuid;
+        var hash = SHA1.HashData(Encoding.ASCII.GetBytes(combined));
+        return Convert.ToBase64String(hash);
+    }
+
+    public static int EncodeWebSocketFrame(Span<byte> destination, ReadOnlySpan<byte> payload, byte opcode = 0x02)
+    {
+        var headerLen = payload.Length <= 125 ? 2 : payload.Length <= 65535 ? 4 : 10;
+        var total = headerLen + payload.Length;
+        if (destination.Length < total)
+        {
+            throw new ArgumentException("Destination buffer is too small for WebSocket frame.", nameof(destination));
+        }
+
+        destination[0] = (byte)(0x80 | (opcode & 0x0F)); // FIN + opcode
+        if (payload.Length <= 125)
+        {
+            destination[1] = (byte)payload.Length;
+        }
+        else if (payload.Length <= 65535)
+        {
+            destination[1] = 126;
+            BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(2, 2), (ushort)payload.Length);
+        }
+        else
+        {
+            destination[1] = 127;
+            BinaryPrimitives.WriteUInt64BigEndian(destination.Slice(2, 8), (ulong)payload.Length);
+        }
+
+        payload.CopyTo(destination.Slice(headerLen));
+        return total;
+    }
+
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            TcpClient tcp;
+            try
+            {
+                tcp = await listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (SocketException ex)
+            {
+                lock (_gate) { _lastError = ex.Message; }
+                if (token.IsCancellationRequested)
+                {
+                    break;
+                }
+                continue;
+            }
+
+            if (Interlocked.Increment(ref _pendingConnections) > MaxPendingConnections)
+            {
+                Interlocked.Decrement(ref _pendingConnections);
+                tcp.Dispose();
+                continue;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await HandleConnectionAsync(tcp, token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _pendingConnections);
+                }
+            }, token);
+        }
+    }
+
+    private async Task HandleConnectionAsync(TcpClient tcp, CancellationToken token)
+    {
+        string? requestText;
+        NetworkStream stream;
+        try
+        {
+            tcp.NoDelay = true;
+            stream = tcp.GetStream();
+            requestText = await ReadHttpHeaderAsync(stream, HeaderReadTimeout, token).ConfigureAwait(false);
+        }
+        catch
+        {
+            tcp.Dispose();
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(requestText))
+        {
+            tcp.Dispose();
+            return;
+        }
+
+        var lines = requestText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == 0)
+        {
+            tcp.Dispose();
+            return;
+        }
+
+        var requestParts = lines[0].Split(' ');
+        if (requestParts.Length < 2)
+        {
+            tcp.Dispose();
+            return;
+        }
+
+        var method = requestParts[0];
+        var rawPath = requestParts[1];
+        var qIndex = rawPath.IndexOf('?');
+        var pathOnly = qIndex >= 0 ? rawPath[..qIndex] : rawPath;
+        var query = qIndex >= 0 ? rawPath[(qIndex + 1)..] : string.Empty;
+        var remoteIp = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var colon = lines[i].IndexOf(':');
+            if (colon > 0)
+            {
+                headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+            }
+        }
+
+        string? suppliedPassword = null;
+        if (headers.TryGetValue("X-SoundShare-Password", out var pwdHeader) && !string.IsNullOrEmpty(pwdHeader))
+        {
+            suppliedPassword = pwdHeader;
+        }
+        else if (headers.TryGetValue("Authorization", out var authHeader) &&
+                 authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            suppliedPassword = authHeader["Bearer ".Length..].Trim();
+        }
+
+        if (pathOnly.Equals("/auth", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!method.Equals("POST", StringComparison.OrdinalIgnoreCase))
+            {
+                await WriteHttpResponseAsync(stream, "405 Method Not Allowed", "application/json",
+                    JsonSerializer.Serialize(new { ok = false, error = "Use POST /auth." }), token).ConfigureAwait(false);
+                tcp.Dispose();
+                return;
+            }
+
+            if (CheckAuthWithRateLimit(remoteIp, suppliedPassword, out var failStatus, out var failMessage))
+            {
+                var sessionToken = IssueSessionToken(remoteIp);
+                await WriteHttpResponseAsync(stream, "200 OK", "application/json",
+                    JsonSerializer.Serialize(new { ok = true, token = sessionToken }), token).ConfigureAwait(false);
+            }
+            else
+            {
+                await WriteHttpResponseAsync(stream, failStatus, "application/json",
+                    JsonSerializer.Serialize(new { ok = false, error = failMessage }), token).ConfigureAwait(false);
+            }
+            tcp.Dispose();
+            return;
+        }
+
+        if (pathOnly.Equals("/ws", StringComparison.OrdinalIgnoreCase) &&
+            headers.TryGetValue("Upgrade", out var upgrade) &&
+            upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase) &&
+            headers.TryGetValue("Sec-WebSocket-Key", out var wsKey))
+        {
+            var wsToken = ExtractQueryParam(query, "token");
+            bool authorized;
+            string failStatus = "401 Unauthorized";
+            string failMessage = "Authentication required.";
+
+            if (!string.IsNullOrEmpty(wsToken))
+            {
+                if (IsIpLockedOut(remoteIp))
+                {
+                    authorized = false;
+                    failStatus = "429 Too Many Requests";
+                    failMessage = "Too many failed attempts. Wait 30 seconds and try again.";
+                }
+                else
+                {
+                    authorized = ConsumeSessionToken(wsToken, remoteIp);
+                    if (!authorized)
+                    {
+                        failMessage = "Invalid or expired session token.";
+                    }
+                }
+            }
+            else
+            {
+                // Native clients authenticate via X-SoundShare-Password or Authorization: Bearer headers.
+                // Password query parameters are intentionally rejected to avoid leaking secrets in URLs.
+                authorized = CheckAuthWithRateLimit(remoteIp, suppliedPassword, out failStatus, out failMessage);
+            }
+
+            if (!authorized)
+            {
+                await WriteHttpResponseAsync(stream, failStatus, "text/plain", failMessage, token).ConfigureAwait(false);
+                tcp.Dispose();
+                return;
+            }
+
+            if (Volatile.Read(ref _clientCount) >= MaxClients)
+            {
+                await WriteHttpResponseAsync(stream, "503 Service Unavailable", "text/plain",
+                    $"Relay server is full ({MaxClients} max clients).", token).ConfigureAwait(false);
+                tcp.Dispose();
+                return;
+            }
+
+            var accept = ComputeWebSocketAcceptKey(wsKey);
+            var response =
+                "HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                $"Sec-WebSocket-Accept: {accept}\r\n\r\n";
+
+            try
+            {
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(response), token).ConfigureAwait(false);
+            }
+            catch
+            {
+                tcp.Dispose();
+                return;
+            }
+
+            await RunWebSocketSessionAsync(tcp, token).ConfigureAwait(false);
+            return;
+        }
+
+        if (pathOnly is "/" or "/index.html")
+        {
+            var html = BuildPlayerHtml();
+            await WriteHttpResponseAsync(stream, "200 OK", "text/html; charset=utf-8", html, token).ConfigureAwait(false);
+        }
+        else if (pathOnly.Equals("/health", StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteHttpResponseAsync(stream, "200 OK", "application/json", "{\"ok\":true,\"authRequired\":true}", token).ConfigureAwait(false);
+        }
+        else
+        {
+            await WriteHttpResponseAsync(stream, "404 Not Found", "text/plain", "Not found", token).ConfigureAwait(false);
+        }
+
+        tcp.Dispose();
+    }
+
+    private async Task RunWebSocketSessionAsync(TcpClient tcp, CancellationToken token)
+    {
+        var session = new ClientSession(tcp);
+        _clients[session.Id] = session;
+        Interlocked.Increment(ref _clientCount);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var writerTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var frame in session.SendQueue.Reader.ReadAllAsync(linked.Token).ConfigureAwait(false))
+                {
+                    await SendRawFrameAsync(session, frame, linked.Token).ConfigureAwait(false);
+                    Interlocked.Increment(ref session.PacketsSent);
+                    Interlocked.Increment(ref _totalSent);
+                }
+            }
+            catch
+            {
+                // Client disconnected or network stalled; fall through to cleanup.
+            }
+            finally
+            {
+                linked.Cancel();
+            }
+        }, linked.Token);
+
+        var header = new byte[2];
+        var extLen = new byte[8];
+        var maskKey = new byte[4];
+        var payloadBuf = ArrayPool<byte>.Shared.Rent(MaxClientFramePayload);
+        try
+        {
+            while (!linked.Token.IsCancellationRequested)
+            {
+                if (!await ReadExactOrEofAsync(session.Stream, header.AsMemory(0, 2), linked.Token).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                var opcode = (byte)(header[0] & 0x0F);
+                var masked = (header[1] & 0x80) != 0;
+                ulong payloadLen = (ulong)(header[1] & 0x7F);
+
+                if (payloadLen == 126)
+                {
+                    if (!await ReadExactOrEofAsync(session.Stream, extLen.AsMemory(0, 2), linked.Token).ConfigureAwait(false))
+                    {
+                        break;
+                    }
+                    payloadLen = BinaryPrimitives.ReadUInt16BigEndian(extLen.AsSpan(0, 2));
+                }
+                else if (payloadLen == 127)
+                {
+                    if (!await ReadExactOrEofAsync(session.Stream, extLen.AsMemory(0, 8), linked.Token).ConfigureAwait(false))
+                    {
+                        break;
+                    }
+                    payloadLen = BinaryPrimitives.ReadUInt64BigEndian(extLen.AsSpan(0, 8));
+                }
+
+                if (payloadLen > MaxClientFramePayload)
+                {
+                    break;
+                }
+
+                if (masked && !await ReadExactOrEofAsync(session.Stream, maskKey.AsMemory(0, 4), linked.Token).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                var len = (int)payloadLen;
+                if (len > 0 && !await ReadExactOrEofAsync(session.Stream, payloadBuf.AsMemory(0, len), linked.Token).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                if (masked)
+                {
+                    for (var i = 0; i < len; i++)
+                    {
+                        payloadBuf[i] ^= maskKey[i & 3];
+                    }
+                }
+
+                if (opcode == 0x08)
+                {
+                    var closeFrame = new byte[] { 0x88, 0x00 };
+                    try { await SendRawFrameAsync(session, closeFrame, linked.Token).ConfigureAwait(false); } catch { }
+                    break;
+                }
+
+                if (opcode == 0x09 && len <= 125)
+                {
+                    var pongFrame = new byte[2 + len];
+                    EncodeWebSocketFrame(pongFrame, payloadBuf.AsSpan(0, len), opcode: 0x0A);
+                    await SendRawFrameAsync(session, pongFrame, linked.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payloadBuf);
+            linked.Cancel();
+            if (_clients.TryRemove(session.Id, out _))
+            {
+                Interlocked.Decrement(ref _clientCount);
+            }
+            var dropped = Interlocked.Read(ref session.DroppedPackets);
+            if (dropped > 0)
+            {
+                Interlocked.Add(ref _totalDropped, dropped);
+            }
+            session.CloseTransport();
+            try { await writerTask.ConfigureAwait(false); } catch { }
+            session.Dispose();
+        }
+    }
+
+    private static async Task SendRawFrameAsync(ClientSession session, byte[] frame, CancellationToken token)
+    {
+        await session.WriteLock.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await session.Stream.WriteAsync(frame, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            session.WriteLock.Release();
+        }
+    }
+
+    private static async Task<bool> ReadExactOrEofAsync(NetworkStream stream, Memory<byte> destination, CancellationToken token)
+    {
+        var offset = 0;
+        while (offset < destination.Length)
+        {
+            var n = await stream.ReadAsync(destination[offset..], token).ConfigureAwait(false);
+            if (n <= 0)
+            {
+                return false;
+            }
+            offset += n;
+        }
+        return true;
+    }
+
+    private static async Task<string?> ReadHttpHeaderAsync(NetworkStream stream, TimeSpan timeout, CancellationToken token)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeoutCts.CancelAfter(timeout);
+
+        var buffer = new byte[MaxHeaderBytes];
+        var total = 0;
+
+        while (total < buffer.Length)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), timeoutCts.Token).ConfigureAwait(false);
+            if (read <= 0)
+            {
+                return null;
+            }
+
+            total += read;
+            var text = Encoding.ASCII.GetString(buffer, 0, total);
+            var end = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (end >= 0)
+            {
+                return text[..end];
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task WriteHttpResponseAsync(
+        NetworkStream stream,
+        string status,
+        string contentType,
+        string body,
+        CancellationToken token)
+    {
+        var bodyBytes = Encoding.UTF8.GetBytes(body);
+        var header =
+            $"HTTP/1.1 {status}\r\n" +
+            $"Content-Type: {contentType}\r\n" +
+            $"Content-Length: {bodyBytes.Length}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Connection: close\r\n\r\n";
+
+        try
+        {
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(header), token).ConfigureAwait(false);
+            await stream.WriteAsync(bodyBytes, token).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private static string? ExtractQueryParam(string query, string key)
+    {
+        if (string.IsNullOrEmpty(query))
+        {
+            return null;
+        }
+
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = pair.IndexOf('=');
+            if (eq > 0 && pair[..eq].Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                return Uri.UnescapeDataString(pair[(eq + 1)..]);
+            }
+        }
+
+        return null;
+    }
+
+    public static string BuildPlayerHtml() => $$"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#0A0D14">
+<title>SoundShare Listener</title>
+<style>
+  * { box-sizing: border-box; font-family: -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: radial-gradient(circle at 15% 0%, #11343a, #0A0D14 55%); color: #ECF2FB; padding: 18px; }
+  .card { width: 100%; max-width: 420px; background: rgba(18,24,38,.94); border: 1px solid rgba(255,255,255,.12);
+          border-radius: 22px; padding: 24px; box-shadow: 0 24px 60px rgba(0,0,0,.55); }
+  h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: -.01em; }
+  .sub { margin: 0 0 14px; font-size: 12.5px; color: #94A3B8; line-height: 1.45; }
+  .badge { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 4px 10px; border-radius: 99px;
+           background: rgba(94,234,212,.14); color: #5EEAD4; margin-bottom: 12px; letter-spacing: .04em; }
+  button.primary { width: 100%; height: 48px; border: 0; border-radius: 14px; font-size: 15px; font-weight: 600; cursor: pointer;
+                   background: linear-gradient(135deg, #5EEAD4, #38BDF8); color: #05121A; margin-top: 8px; }
+  button.primary.stop { background: linear-gradient(135deg, #FB7185, #F43F5E); color: #fff; }
+  .pwd-row { display: flex; gap: 6px; margin-bottom: 8px; }
+  .ghost { background: rgba(255,255,255,.09); color: #CBD5E1; border: 1px solid rgba(255,255,255,.14);
+           border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 600; padding: 0 12px; }
+  input[type=password], input[type=text] { width: 100%; padding: 11px 12px; border-radius: 12px;
+      border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); color: #ECF2FB; font-size: 14px; }
+  .err { display: none; color: #FB7185; font-size: 12px; margin: 2px 0 8px; }
+  .divider { height: 1px; background: rgba(255,255,255,.09); margin: 16px 0; }
+  .eyebrow { font-size: 10.5px; font-weight: 700; color: #64748B; letter-spacing: .08em; margin-bottom: 8px; }
+  .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+  .chip { background: rgba(255,255,255,.07); color: #CBD5E1; border: 1px solid transparent; border-radius: 9px;
+          padding: 7px 4px; font-size: 12px; font-weight: 600; cursor: pointer; text-align: center; }
+  .chip.active { background: rgba(94,234,212,.18); border-color: rgba(94,234,212,.55); color: #5EEAD4; }
+  .row { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 12.5px; color: #CBD5E1; }
+  .row .val { color: #5EEAD4; font-variant-numeric: tabular-nums; font-size: 12px; }
+  input[type=range] { width: 100%; margin-top: 4px; accent-color: #5EEAD4; }
+  .switch-row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12.5px; color: #CBD5E1; }
+  .stats { margin-top: 14px; font-size: 11.5px; color: #64748B; text-align: center; }
+  .tuning { opacity: .65; transition: opacity .2s; }
+  .tuning.live { opacity: 1; }
+  .mini-btns { display: flex; gap: 6px; margin-top: 10px; }
+  .mini-btns button { flex: 1; height: 34px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="badge" id="status">LOCKED · PASSWORD REQUIRED</div>
+  <h1>SoundShare Listener</h1>
+  <p class="sub">No app install required. Enter the host password to stream audio and tune EQ, stereo width, and sync just for this device.</p>
+
+  <div class="pwd-row">
+    <input id="pin" type="password" autocomplete="off" placeholder="Server password" maxlength="64">
+    <button id="showPwd" type="button" class="ghost">Show</button>
+  </div>
+  <div id="authErr" class="err"></div>
+  <button id="toggle" class="primary">Unlock &amp; Play</button>
+
+  <div class="divider"></div>
+  <div class="tuning" id="tuning">
+    <div class="eyebrow">PERSONAL AUDIO TUNING (THIS DEVICE ONLY)</div>
+    <div class="presets" id="presets">
+      <button class="chip active" data-preset="flat" type="button">Flat</button>
+      <button class="chip" data-preset="music" type="button">Music</button>
+      <button class="chip" data-preset="movie" type="button">Movie</button>
+      <button class="chip" data-preset="game" type="button">Game</button>
+      <button class="chip" data-preset="night" type="button">Night</button>
+      <button class="chip" data-preset="custom" type="button">Custom</button>
+    </div>
+
+    <div class="row"><span>Volume</span><span class="val" id="volVal">100%</span></div>
+    <input id="vol" type="range" min="0" max="150" value="100">
+
+    <div class="row"><span>Bass (100 Hz)</span><span class="val" id="bassVal">0 dB</span></div>
+    <input id="bass" type="range" min="-12" max="12" step="0.5" value="0">
+
+    <div class="row"><span>Dialogue (2.2 kHz)</span><span class="val" id="midVal">0 dB</span></div>
+    <input id="mid" type="range" min="-6" max="12" step="0.5" value="0">
+
+    <div class="row"><span>Treble (8 kHz)</span><span class="val" id="trebVal">0 dB</span></div>
+    <input id="treb" type="range" min="-12" max="12" step="0.5" value="0">
+
+    <div class="row"><span>Stereo Width</span><span class="val" id="widthVal">100%</span></div>
+    <input id="width" type="range" min="0" max="200" step="5" value="100">
+
+    <div class="row"><span>Sync / Jitter buffer</span><span class="val" id="bufVal">120 ms</span></div>
+    <input id="buf" type="range" min="40" max="450" step="10" value="120">
+
+    <div class="switch-row">
+      <span>Night mode (compress loud peaks)</span>
+      <input id="night" type="checkbox" style="width:18px;height:18px;accent-color:#5EEAD4;">
+    </div>
+
+    <div class="mini-btns">
+      <button id="muteBtn" class="ghost" type="button">Mute</button>
+      <button id="resetBtn" class="ghost" type="button">Reset Tuning</button>
+    </div>
+  </div>
+
+  <div class="stats" id="stats">Protected · SSAR v1 WebSocket · Settings saved locally</div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const PRESETS = {
+  flat:   { bass: 0,    mid: 0,   treb: 0,    width: 100, night: false },
+  music:  { bass: 3.5,  mid: 1,   treb: 2.5,  width: 120, night: false },
+  movie:  { bass: 4,    mid: 3.5, treb: 1.5,  width: 135, night: true  },
+  game:   { bass: 2,    mid: 3,   treb: 4,    width: 145, night: false },
+  night:  { bass: -3,   mid: 5,   treb: -1,   width: 90,  night: true  }
+};
+const PREF_KEY = 'soundshare_listener_prefs_v1';
+
+let active = false, authRejected = false, muted = false, currentPreset = 'flat', sessionToken = null;
+let ws = null, ctx = null, bassNode = null, midNode = null, trebNode = null, compNode = null, gainNode = null;
+let nextTime = 0, pkts = 0, retryMs = 600, retryTimer = null, wakeLock = null;
+
+function fmtDb(v) { v = Number(v); return Math.abs(v) < 0.05 ? '0 dB' : (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }
+function setStatus(text, color) { $('status').textContent = text; $('status').style.color = color; }
+function showError(msg) { const e = $('authErr'); e.style.display = msg ? 'block' : 'none'; e.textContent = msg || ''; }
+
+function updateLabels() {
+  $('volVal').textContent = $('vol').value + '%';
+  $('bassVal').textContent = fmtDb($('bass').value);
+  $('midVal').textContent = fmtDb($('mid').value);
+  $('trebVal').textContent = fmtDb($('treb').value);
+  $('widthVal').textContent = $('width').value + '%';
+  $('bufVal').textContent = $('buf').value + ' ms';
+  $('muteBtn').textContent = muted ? 'Unmute' : 'Mute';
+  document.querySelectorAll('#presets .chip').forEach(b => b.classList.toggle('active', b.dataset.preset === currentPreset));
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify({
+      preset: currentPreset, vol: $('vol').value, bass: $('bass').value,
+      mid: $('mid').value, treb: $('treb').value, width: $('width').value,
+      buf: $('buf').value, night: $('night').checked
+    }));
+  } catch {}
+}
+
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREF_KEY) || 'null');
+    if (!p) return;
+    currentPreset = p.preset || 'flat';
+    if (p.vol != null) $('vol').value = p.vol;
+    if (p.bass != null) $('bass').value = p.bass;
+    if (p.mid != null) $('mid').value = p.mid;
+    if (p.treb != null) $('treb').value = p.treb;
+    if (p.width != null) $('width').value = p.width;
+    if (p.buf != null) $('buf').value = p.buf;
+    if (p.night != null) $('night').checked = !!p.night;
+  } catch {}
+}
+
+function applyAudioNodes() {
+  if (!ctx) return;
+  if (bassNode) bassNode.gain.value = Number($('bass').value);
+  if (midNode) midNode.gain.value = Number($('mid').value);
+  if (trebNode) trebNode.gain.value = Number($('treb').value);
+  if (gainNode) gainNode.gain.value = muted ? 0 : Number($('vol').value) / 100;
+  if (compNode) {
+    const night = $('night').checked;
+    compNode.threshold.value = night ? -22 : 0;
+    compNode.ratio.value = night ? 4.5 : 1;
+    compNode.knee.value = night ? 12 : 0;
+  }
+}
+
+document.querySelectorAll('#presets .chip').forEach(btn => {
+  btn.onclick = () => {
+    const name = btn.dataset.preset;
+    const preset = PRESETS[name];
+    if (!preset) return;
+    currentPreset = name;
+    $('bass').value = preset.bass;
+    $('mid').value = preset.mid;
+    $('treb').value = preset.treb;
+    $('width').value = preset.width;
+    $('night').checked = preset.night;
+    updateLabels(); applyAudioNodes(); savePrefs();
+  };
+});
+
+['bass', 'mid', 'treb', 'width'].forEach(id => {
+  $(id).oninput = () => { currentPreset = 'custom'; updateLabels(); applyAudioNodes(); savePrefs(); };
+});
+$('vol').oninput = () => { updateLabels(); applyAudioNodes(); savePrefs(); };
+$('buf').oninput = () => { updateLabels(); savePrefs(); };
+$('night').onchange = () => { currentPreset = 'custom'; updateLabels(); applyAudioNodes(); savePrefs(); };
+$('muteBtn').onclick = () => { muted = !muted; updateLabels(); applyAudioNodes(); };
+$('resetBtn').onclick = () => {
+  currentPreset = 'flat'; muted = false;
+  $('vol').value = 100; $('bass').value = 0; $('mid').value = 0;
+  $('treb').value = 0; $('width').value = 100; $('buf').value = 120; $('night').checked = false;
+  updateLabels(); applyAudioNodes(); savePrefs();
+};
+
+$('showPwd').onclick = () => {
+  const isPwd = $('pin').type === 'password';
+  $('pin').type = isPwd ? 'text' : 'password';
+  $('showPwd').textContent = isPwd ? 'Hide' : 'Show';
+};
+
+async function requestWake() {
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+}
+
+function buildAudioGraph() {
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  bassNode = ctx.createBiquadFilter(); bassNode.type = 'lowshelf'; bassNode.frequency.value = 100;
+  midNode = ctx.createBiquadFilter(); midNode.type = 'peaking'; midNode.frequency.value = 2200; midNode.Q.value = 1.1;
+  trebNode = ctx.createBiquadFilter(); trebNode.type = 'highshelf'; trebNode.frequency.value = 8000;
+  compNode = ctx.createDynamicsCompressor();
+  compNode.attack.value = 0.005; compNode.release.value = 0.16;
+  gainNode = ctx.createGain();
+  bassNode.connect(midNode);
+  midNode.connect(trebNode);
+  trebNode.connect(compNode);
+  compNode.connect(gainNode);
+  gainNode.connect(ctx.destination);
+  applyAudioNodes();
+}
+
+function disconnectUi(msg, color) {
+  active = false;
+  sessionToken = null;
+  clearTimeout(retryTimer);
+  if (ws) { try { ws.close(); } catch {} ws = null; }
+  if (ctx) { try { ctx.close(); } catch {} ctx = null; }
+  if (wakeLock) { try { wakeLock.release(); } catch {} wakeLock = null; }
+  $('tuning').classList.remove('live');
+  $('toggle').textContent = 'Unlock & Play';
+  $('toggle').classList.remove('stop');
+  setStatus(msg || 'LOCKED · PASSWORD REQUIRED', color || '#94A3B8');
+}
+
+async function fetchSessionToken(pwd) {
+  const res = await fetch('/auth', { method: 'POST', headers: { 'X-SoundShare-Password': pwd } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { ok: false, error: data.error || 'Access denied.', fatal: res.status === 401 || res.status === 403 || res.status === 429 };
+  }
+  if (!data.token) {
+    return { ok: false, error: 'Server did not issue a session token.', fatal: true };
+  }
+  return { ok: true, token: data.token };
+}
+
+async function reconnectWithToken() {
+  if (!active || authRejected) return;
+  const pwd = ($('pin').value || '').trim();
+  if (!pwd) { disconnectUi('LOCKED · PASSWORD REQUIRED', '#94A3B8'); return; }
+  try {
+    const auth = await fetchSessionToken(pwd);
+    if (!active) return;
+    if (!auth.ok) {
+      if (auth.fatal) {
+        authRejected = true;
+        showError(auth.error);
+        disconnectUi('ACCESS DENIED', '#FB7185');
+        return;
+      }
+      scheduleReconnect();
+      return;
+    }
+    sessionToken = auth.token;
+    connect();
+  } catch {
+    if (active) scheduleReconnect();
+  }
+}
+
+function scheduleReconnect() {
+  if (!active || authRejected) return;
+  setStatus('RECONNECTING...', '#FBBF24');
+  retryTimer = setTimeout(reconnectWithToken, retryMs);
+  retryMs = Math.min(5000, retryMs * 1.6);
+}
+
+function connect() {
+  if (!active || authRejected || !sessionToken) return;
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const tok = encodeURIComponent(sessionToken);
+  sessionToken = null;
+  ws = new WebSocket(proto + location.host + '/ws?token=' + tok);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => { retryMs = 600; nextTime = 0; showError(''); setStatus('CONNECTED · LIVE', '#5EEAD4'); $('tuning').classList.add('live'); };
+  ws.onclose = () => {
+    if (!active || authRejected) { setStatus('LOCKED · PASSWORD REQUIRED', '#94A3B8'); return; }
+    scheduleReconnect();
+  };
+  ws.onerror = () => { try { ws.close(); } catch {} };
+  ws.onmessage = (ev) => {
+    if (!ctx || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 24) return;
+    const view = new DataView(ev.data);
+    if (view.getUint8(0) !== 83 || view.getUint8(1) !== 83 || view.getUint8(2) !== 65 || view.getUint8(3) !== 82) return;
+    const ch = view.getUint8(5);
+    const frames = view.getUint16(20, true);
+    const sr = view.getUint16(22, true) * 100;
+    if (ch < 1 || frames < 1 || sr < 8000 || ev.data.byteLength < 24 + frames * ch * 2) return;
+
+    const ab = ctx.createBuffer(ch, frames, sr);
+    const widthFactor = Number($('width').value) / 100;
+    if (ch === 2 && Math.abs(widthFactor - 1) > 0.01) {
+      const dstL = ab.getChannelData(0), dstR = ab.getChannelData(1);
+      for (let f = 0; f < frames; f++) {
+        const l = view.getInt16(24 + f * 4, true) / 32768.0;
+        const r = view.getInt16(24 + f * 4 + 2, true) / 32768.0;
+        const mid = 0.5 * (l + r), side = 0.5 * (l - r) * widthFactor;
+        dstL[f] = Math.max(-1, Math.min(1, mid + side));
+        dstR[f] = Math.max(-1, Math.min(1, mid - side));
+      }
+    } else {
+      for (let c = 0; c < ch; c++) {
+        const dst = ab.getChannelData(c);
+        for (let f = 0; f < frames; f++) dst[f] = view.getInt16(24 + (f * ch + c) * 2, true) / 32768.0;
+      }
+    }
+
+    const targetLead = Number($('buf').value) / 1000;
+    if (nextTime < ctx.currentTime + 0.015 || nextTime > ctx.currentTime + targetLead + 0.25) {
+      nextTime = ctx.currentTime + targetLead;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = ab;
+    src.connect(bassNode);
+    src.start(nextTime);
+    nextTime += ab.duration;
+    pkts++;
+    if ((pkts & 31) === 0) $('stats').textContent = pkts + ' packets · ' + sr + ' Hz · ' + ch + ' ch';
+  };
+}
+
+$('toggle').onclick = async () => {
+  if (active) { disconnectUi('DISCONNECTED', '#94A3B8'); return; }
+  const pwd = ($('pin').value || '').trim();
+  if (!pwd) { showError('Enter the server password first.'); return; }
+  showError('');
+  setStatus('VERIFYING PASSWORD...', '#FBBF24');
+  let auth;
+  try {
+    auth = await fetchSessionToken(pwd);
+  } catch {
+    showError('Could not reach host server.');
+    setStatus('OFFLINE', '#FB7185');
+    return;
+  }
+  if (!auth.ok) {
+    showError(auth.error);
+    authRejected = true;
+    setStatus('ACCESS DENIED', '#FB7185');
+    return;
+  }
+  authRejected = false;
+  sessionToken = auth.token;
+  buildAudioGraph();
+  if (ctx.state === 'suspended') await ctx.resume();
+  pkts = 0; active = true;
+  $('toggle').textContent = 'Disconnect';
+  $('toggle').classList.add('stop');
+  requestWake();
+  connect();
+};
+
+loadPrefs();
+updateLabels();
+</script>
+</body>
+</html>
+""";
+}

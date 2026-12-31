@@ -1,0 +1,389 @@
+using System.Net.WebSockets;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+using SoundShare.Engine.Audio;
+
+namespace SoundShare.Engine.Network;
+
+public readonly record struct RelayClientStats(
+    bool Connected,
+    string StatusText,
+    string? TargetUrl,
+    long PacketsReceived,
+    int ActiveOutputs,
+    int SampleRate,
+    int Channels,
+    string? Error);
+
+/// <summary>
+/// Reusable WebSocket client that authenticates with a password-protected SoundShare
+/// Relay Server using the X-SoundShare-Password header and plays incoming SSAR v1
+/// PCM16 audio to this machine's default output (or up to 4 local Bluetooth outputs).
+/// </summary>
+public sealed class RelayClient : IDisposable
+{
+    private const int MaxInboundMessageBytes = AudioStreamServer.MaxPacketBytes * 2;
+
+    private readonly object _gate = new();
+    private CancellationTokenSource? _cts;
+    private Task? _runTask;
+    private string? _targetUrl;
+    private string _statusText = "Disconnected";
+    private string? _error;
+    private bool _connected;
+    private long _packetsReceived;
+    private int _activeOutputs;
+    private int _sampleRate;
+    private int _channels;
+    private int _disposed;
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _cts is not null;
+            }
+        }
+    }
+
+    public static string NormalizeWebSocketUrl(string hostOrUrl, int defaultPort = RelayServer.DefaultPort)
+    {
+        var input = hostOrUrl.Trim();
+        if (string.IsNullOrEmpty(input))
+        {
+            throw new ArgumentException("Host or URL is required.", nameof(hostOrUrl));
+        }
+
+        var port = defaultPort is >= 1 and <= 65535 ? defaultPort : RelayServer.DefaultPort;
+
+        if (input.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            var u = new Uri(input);
+            var path = string.IsNullOrEmpty(u.AbsolutePath) || u.AbsolutePath == "/" ? "/ws" : u.AbsolutePath;
+            return $"ws://{u.Host}:{u.Port}{path}";
+        }
+
+        if (input.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            var u = new Uri(input);
+            var path = string.IsNullOrEmpty(u.AbsolutePath) || u.AbsolutePath == "/" ? "/ws" : u.AbsolutePath;
+            return $"wss://{u.Host}:{u.Port}{path}";
+        }
+
+        if (input.StartsWith("ws://", StringComparison.OrdinalIgnoreCase) ||
+            input.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
+        {
+            var u = new Uri(input);
+            var path = string.IsNullOrEmpty(u.AbsolutePath) || u.AbsolutePath == "/" ? "/ws" : u.AbsolutePath;
+            var scheme = u.Scheme.ToLowerInvariant();
+            return $"{scheme}://{u.Host}:{u.Port}{path}";
+        }
+
+        // Bare host or host:port
+        if (Uri.TryCreate($"ws://{input}", UriKind.Absolute, out var bare) && !string.IsNullOrWhiteSpace(bare.Host))
+        {
+            var usePort = input.Contains(':') && bare.Port > 0 ? bare.Port : port;
+            return $"ws://{bare.Host}:{usePort}/ws";
+        }
+
+        throw new ArgumentException($"Invalid server address: '{hostOrUrl}'.", nameof(hostOrUrl));
+    }
+
+    public void Start(string hostOrUrl, int port, string password, bool fanOutAllBluetooth = false)
+    {
+        var trimmedPwd = password?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmedPwd))
+        {
+            throw new ArgumentException("Server password is required.", nameof(password));
+        }
+
+        var wsUrl = NormalizeWebSocketUrl(hostOrUrl, port);
+        Stop();
+
+        var cts = new CancellationTokenSource();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            _cts = cts;
+            _targetUrl = wsUrl;
+            _connected = false;
+            _error = null;
+            _packetsReceived = 0;
+            _activeOutputs = 0;
+            _sampleRate = 0;
+            _channels = 0;
+            _statusText = "Connecting…";
+            _runTask = Task.Run(() => RunLoopAsync(wsUrl, trimmedPwd, fanOutAllBluetooth, cts.Token));
+        }
+    }
+
+    public void Stop()
+    {
+        CancellationTokenSource? cts;
+        Task? runTask;
+        lock (_gate)
+        {
+            cts = _cts;
+            _cts = null;
+            runTask = _runTask;
+            _runTask = null;
+            _connected = false;
+            _activeOutputs = 0;
+            _statusText = "Disconnected";
+        }
+
+        cts?.Cancel();
+        if (runTask is not null)
+        {
+            try { runTask.Wait(800); } catch { }
+        }
+        cts?.Dispose();
+    }
+
+    public RelayClientStats GetStats()
+    {
+        lock (_gate)
+        {
+            return new RelayClientStats(
+                _connected,
+                _statusText,
+                _targetUrl,
+                Interlocked.Read(ref _packetsReceived),
+                _activeOutputs,
+                _sampleRate,
+                _channels,
+                _error);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Stop();
+    }
+
+    private async Task RunLoopAsync(string wsUrl, string password, bool fanOutAllBluetooth, CancellationToken token)
+    {
+        var retryMs = 1000;
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                using var ws = new ClientWebSocket();
+                ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+                ws.Options.SetRequestHeader("X-SoundShare-Password", password);
+                await ws.ConnectAsync(new Uri(wsUrl), token).ConfigureAwait(false);
+
+                SetState(connected: true, status: "Connected · live audio", error: null);
+                retryMs = 1000;
+
+                await ReceiveAndPlayAsync(ws, fanOutAllBluetooth, token).ConfigureAwait(false);
+                if (!token.IsCancellationRequested)
+                {
+                    SetState(connected: false, status: "Reconnecting…", error: null);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (WebSocketException ex) when (ex.Message.Contains("401", StringComparison.Ordinal) ||
+                                                ex.Message.Contains("403", StringComparison.Ordinal))
+            {
+                SetState(connected: false, status: "Wrong password — access denied", error: "Wrong password.");
+                break;
+            }
+            catch (WebSocketException ex) when (ex.Message.Contains("429", StringComparison.Ordinal))
+            {
+                SetState(connected: false, status: "Too many failed attempts — wait 30s", error: "Locked out (429).");
+                break;
+            }
+            catch (Exception ex)
+            {
+                SetState(connected: false, status: $"Reconnecting ({retryMs / 1000.0:0.0}s)…", error: ex.Message);
+                try { await Task.Delay(retryMs, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                retryMs = Math.Min(5000, retryMs * 2);
+            }
+        }
+
+        lock (_gate)
+        {
+            _cts = null;
+            _connected = false;
+            _activeOutputs = 0;
+        }
+    }
+
+    private async Task ReceiveAndPlayAsync(ClientWebSocket ws, bool fanOutAllBluetooth, CancellationToken token)
+    {
+        var recvBuffer = new byte[MaxInboundMessageBytes];
+        using var ms = new MemoryStream();
+        var outputs = new List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)>();
+        var activeRate = 0;
+        var activeChannels = 0;
+
+        try
+        {
+            while (ws.State == WebSocketState.Open && !token.IsCancellationRequested)
+            {
+                ms.SetLength(0);
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await ws.ReceiveAsync(recvBuffer, token).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        return;
+                    }
+                    if (ms.Length + result.Count > MaxInboundMessageBytes)
+                    {
+                        throw new InvalidOperationException("Received oversized audio frame.");
+                    }
+                    ms.Write(recvBuffer, 0, result.Count);
+                }
+                while (!result.EndOfMessage);
+
+                if (result.MessageType != WebSocketMessageType.Binary)
+                {
+                    continue;
+                }
+
+                var span = ms.GetBuffer().AsSpan(0, (int)ms.Length);
+                if (!AudioStreamServer.TryParseHeader(span, out var header))
+                {
+                    continue;
+                }
+
+                var payloadBytes = header.FrameCount * header.Channels * 2;
+                if (header.SampleRate < 8000 || header.Channels < 1 ||
+                    payloadBytes <= 0 || ms.Length < AudioStreamServer.HeaderSize + payloadBytes)
+                {
+                    continue;
+                }
+
+                if (header.SampleRate != activeRate || header.Channels != activeChannels)
+                {
+                    DisposeOutputs(outputs);
+                    activeRate = (int)header.SampleRate;
+                    activeChannels = header.Channels;
+                    outputs = CreateOutputs(new WaveFormat(activeRate, 16, activeChannels), fanOutAllBluetooth);
+                    lock (_gate)
+                    {
+                        _sampleRate = activeRate;
+                        _channels = activeChannels;
+                        _activeOutputs = outputs.Count;
+                    }
+                }
+
+                var payload = ms.GetBuffer();
+                foreach (var (buffer, _, _) in outputs)
+                {
+                    buffer.AddSamples(payload, AudioStreamServer.HeaderSize, payloadBytes);
+                }
+
+                Interlocked.Increment(ref _packetsReceived);
+            }
+        }
+        finally
+        {
+            DisposeOutputs(outputs);
+        }
+    }
+
+    private void SetState(bool connected, string status, string? error)
+    {
+        lock (_gate)
+        {
+            _connected = connected;
+            _statusText = status;
+            _error = error;
+            if (!connected)
+            {
+                _activeOutputs = 0;
+            }
+        }
+    }
+
+    private static List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)> CreateOutputs(WaveFormat format, bool fanOutAllBluetooth)
+    {
+        var list = new List<(BufferedWaveProvider, WasapiOut, MMDevice?)>();
+
+        if (!fanOutAllBluetooth)
+        {
+            var buffer = new BufferedWaveProvider(format)
+            {
+                BufferDuration = TimeSpan.FromMilliseconds(250),
+                DiscardOnBufferOverflow = true
+            };
+            var player = new WasapiOut(AudioClientShareMode.Shared, 30);
+            try
+            {
+                player.Init(buffer);
+                player.Play();
+                list.Add((buffer, player, null));
+            }
+            catch
+            {
+                player.Dispose();
+                throw;
+            }
+            return list;
+        }
+
+        using var enumerator = new MMDeviceEnumerator();
+        var btIds = AudioDeviceCatalog.EnumerateRenderDevices(out _)
+            .Where(d => d.IsBluetooth)
+            .Select(d => d.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var count = 0;
+        foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+        {
+            if (count >= FanOutEngine.MaxDirectBluetoothOutputs || !btIds.Contains(device.ID))
+            {
+                device.Dispose();
+                continue;
+            }
+
+            WasapiOut? player = null;
+            try
+            {
+                var buffer = new BufferedWaveProvider(format)
+                {
+                    BufferDuration = TimeSpan.FromMilliseconds(250),
+                    DiscardOnBufferOverflow = true
+                };
+                player = new WasapiOut(device, AudioClientShareMode.Shared, false, 40);
+                player.Init(buffer);
+                player.Play();
+                list.Add((buffer, player, device));
+                count++;
+            }
+            catch
+            {
+                player?.Dispose();
+                device.Dispose();
+            }
+        }
+
+        return list;
+    }
+
+    private static void DisposeOutputs(List<(BufferedWaveProvider Buffer, WasapiOut Player, MMDevice? Device)> outputs)
+    {
+        foreach (var (_, player, device) in outputs)
+        {
+            try { player.Stop(); } catch { }
+            try { player.Dispose(); } catch { }
+            device?.Dispose();
+        }
+        outputs.Clear();
+    }
+}

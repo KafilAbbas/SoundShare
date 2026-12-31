@@ -94,6 +94,16 @@ public sealed class NetworkStreamSettings
     public string Role { get; set; } = nameof(OutputRole.Mirror);
 }
 
+public sealed class RelayServerSettings
+{
+    public int Port { get; set; } = 48200;
+    public string? Password { get; set; }
+    public string? Pin { get; set; } // legacy fallback for older settings.json
+    public string? LastConnectHost { get; set; }
+    public int LastConnectPort { get; set; } = 48200;
+    public bool FanOutBluetoothOnClient { get; set; }
+}
+
 public sealed class AppSettings
 {
     private static readonly JsonSerializerOptions Options = new()
@@ -113,6 +123,8 @@ public sealed class AppSettings
     public SpatialProfileSettings Spatial { get; set; } = new();
 
     public NetworkStreamSettings Network { get; set; } = new();
+
+    public RelayServerSettings Relay { get; set; } = new();
 
     public Dictionary<string, DeviceSetting> Devices { get; set; } = new();
 

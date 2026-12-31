@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SoundShare.Client</RootNamespace>
+    <AssemblyName>SoundShare.Client</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SoundShare.Engine\SoundShare.Engine.csproj" />
+  </ItemGroup>
+</Project>

@@ -39,7 +39,10 @@ public sealed class FanOutEngine : IDisposable
     private volatile DspSettings _dspSettings = DspSettings.Default;
     private volatile SpatialSettings _spatialSettings = SpatialSettings.Default;
     private readonly AudioStreamServer _networkStream = new();
+    private readonly RelayServer _relayServer = new();
     private volatile OutputRole _networkRole = OutputRole.Mirror;
+
+    public const int MaxDirectBluetoothOutputs = 4;
 
     private WasapiLoopbackCapture? _capture;
     private WaveFormat? _captureFormat;
@@ -147,18 +150,63 @@ public sealed class FanOutEngine : IDisposable
         }
     }
 
-    public void SetSinkEnabled(string deviceId, bool enabled)
+    public int EnabledBluetoothCount
     {
+        get
+        {
+            var devices = _deviceSnapshot.Devices;
+            lock (_stateGate)
+            {
+                var count = 0;
+                foreach (var device in devices)
+                {
+                    if (device.IsBluetooth && _configs.TryGetValue(device.Id, out var cfg) && cfg.Enabled)
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+        }
+    }
+
+    public void SetSinkEnabled(string deviceId, bool enabled) =>
+        TrySetSinkEnabled(deviceId, enabled, out _);
+
+    public bool TrySetSinkEnabled(string deviceId, bool enabled, out string? error)
+    {
+        error = null;
         SinkConfigSnapshot? startConfig = null;
         WaveFormat? format = null;
         long sessionId;
+
+        var devices = _deviceSnapshot.Devices;
+        var isBluetooth = devices.Any(d => d.IsBluetooth && string.Equals(d.Id, deviceId, StringComparison.OrdinalIgnoreCase));
 
         lock (_stateGate)
         {
             var config = Config(deviceId);
             if (config.Enabled == enabled)
             {
-                return;
+                return true;
+            }
+
+            if (enabled && isBluetooth)
+            {
+                var activeBt = 0;
+                foreach (var device in devices)
+                {
+                    if (device.IsBluetooth && _configs.TryGetValue(device.Id, out var cfg) && cfg.Enabled)
+                    {
+                        activeBt++;
+                    }
+                }
+
+                if (activeBt >= MaxDirectBluetoothOutputs)
+                {
+                    error = $"Direct Bluetooth limit reached ({MaxDirectBluetoothOutputs} max per PC). Start the Relay Server and connect extra Bluetooth devices to a client PC or phone.";
+                    return false;
+                }
             }
 
             config.Enabled = enabled;
@@ -166,14 +214,14 @@ public sealed class FanOutEngine : IDisposable
 
             if (!_running || _captureFormat is null)
             {
-                return;
+                return true;
             }
 
             if (enabled)
             {
                 if (_sinks.ContainsKey(deviceId))
                 {
-                    return;
+                    return true;
                 }
 
                 startConfig = new SinkConfigSnapshot(config.Volume, config.DelayMs, config.Muted, config.Role);
@@ -187,7 +235,7 @@ public sealed class FanOutEngine : IDisposable
                 {
                     ScheduleSinkDisposalLocked(deviceId, removed);
                 }
-                return;
+                return true;
             }
         }
 
@@ -195,6 +243,8 @@ public sealed class FanOutEngine : IDisposable
         {
             StartSinkOutsideLock(deviceId, format, startConfig.Value, sessionId);
         }
+
+        return true;
     }
 
     public void SetSinkVolume(string deviceId, float volume)
@@ -522,6 +572,13 @@ public sealed class FanOutEngine : IDisposable
 
     public NetworkStreamStats GetNetworkStreamStats() => _networkStream.GetStats();
 
+    public void StartRelayServer(int port = RelayServer.DefaultPort, string? password = null) =>
+        _relayServer.Start(port, password);
+
+    public void StopRelayServer() => _relayServer.Stop();
+
+    public RelayServerStats GetRelayServerStats() => _relayServer.GetStats();
+
     public void Stop()
     {
         lock (_lifecycleGate)
@@ -620,6 +677,7 @@ public sealed class FanOutEngine : IDisposable
         }
 
         Stop();
+        _relayServer.Dispose();
         _networkStream.Dispose();
         _watcher.Dispose();
         _enumerator.Dispose();
@@ -696,6 +754,11 @@ public sealed class FanOutEngine : IDisposable
             if (_networkStream.IsActive)
             {
                 _networkStream.SendFloatSamples(_scratch, samples, format.SampleRate, format.Channels, _networkRole);
+            }
+
+            if (_relayServer.ClientCount > 0)
+            {
+                _relayServer.BroadcastFloatSamples(_scratch, samples, format.SampleRate, format.Channels, OutputRole.Mirror);
             }
         }
     }

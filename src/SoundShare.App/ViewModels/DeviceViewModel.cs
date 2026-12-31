@@ -62,17 +62,30 @@ public sealed class DeviceViewModel : ObservableObject
 
     public event Action? Edited;
 
+    public event Action<string>? LimitBlocked;
+
     public bool Enabled
     {
         get => _enabled;
         set
         {
-            if (!Set(ref _enabled, value))
+            if (_enabled == value)
             {
                 return;
             }
 
-            _engine.SetSinkEnabled(Id, value);
+            if (!_engine.TrySetSinkEnabled(Id, value, out var error))
+            {
+                Raise(nameof(Enabled));
+                if (!string.IsNullOrWhiteSpace(error))
+                {
+                    LimitBlocked?.Invoke(error);
+                }
+                return;
+            }
+
+            _enabled = value;
+            Raise(nameof(Enabled));
             Raise(nameof(CanMute));
             if (!value)
             {
