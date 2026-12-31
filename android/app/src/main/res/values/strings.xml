@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SoundShare Listener</string>
+    <string name="notification_channel_name">Live Audio Playback</string>
+    <string name="notification_channel_desc">Shows playback status while streaming audio from your SoundShare host PC.</string>
+    <string name="action_disconnect">Disconnect</string>
+</resources>

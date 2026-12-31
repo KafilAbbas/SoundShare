@@ -6,7 +6,10 @@ using SoundShare.Engine.Spatial;
 
 namespace SoundShare.App.ViewModels;
 
-public sealed record RoleOption(OutputRole Role, string Label);
+public sealed record RoleOption(OutputRole Role, string Label)
+{
+    public override string ToString() => Label;
+}
 
 public sealed class DeviceViewModel : ObservableObject
 {

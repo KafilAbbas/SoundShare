@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android network_security_config does not support CIDR wildcards (e.g. 192.168.0.0/16)
+    for arbitrary user-entered home Wi-Fi relay servers. Cleartext is permitted here so
+    local LAN streaming works out of the box, while RelayUrlParser in Kotlin blocks plain
+    http:// and ws:// connections to public internet hosts (requiring https:// / wss://).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
