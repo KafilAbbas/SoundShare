@@ -18,7 +18,16 @@ public readonly record struct RelayClientInfo(
     string RemoteEndPoint,
     long PacketsSent,
     long DroppedPackets,
-    DateTime ConnectedUtc);
+    DateTime ConnectedUtc)
+{
+    public OutputRole Role { get; init; } = OutputRole.Mirror;
+    public int SyncDelayMs { get; init; }
+    public string? DisplayName { get; init; }
+    public float RoomX { get; init; }
+    public float RoomY { get; init; }
+    public float RoomZ { get; init; }
+    public bool IsChirping { get; init; }
+}
 
 public readonly record struct RelayServerStats(
     bool Active,
@@ -97,6 +106,31 @@ public sealed class RelayServer : IDisposable
         public long PacketsSent;
         public long DroppedPackets;
         public int Closed;
+        public int SyncDelayMs;
+        public int RoleValue = (int)OutputRole.Mirror;
+        public float RoomX;
+        public float RoomY;
+        public float RoomZ;
+        public volatile string? DisplayName;
+        public int IsChirping;
+        public readonly object RoleLock = new();
+        public RoleMatrixProcessor? RoleProcessor;
+        public int RoleProcessorRate;
+
+        public OutputRole Role
+        {
+            get => (OutputRole)Volatile.Read(ref RoleValue);
+            set => Volatile.Write(ref RoleValue, (int)value);
+        }
+
+        public bool IsFullMirror
+        {
+            get
+            {
+                var role = Role;
+                return role is OutputRole.Mirror or OutputRole.BinauralHeadphones;
+            }
+        }
 
         public ClientSession(TcpClient tcp)
         {
@@ -476,6 +510,7 @@ public sealed class RelayServer : IDisposable
         }
 
         var ssarBuffer = ArrayPool<byte>.Shared.Rent(MaxPacketPayload);
+        float[]? clientStereoScratch = null;
         try
         {
             var frameOffset = 0;
@@ -485,25 +520,74 @@ public sealed class RelayServer : IDisposable
                 var frames = Math.Min(maxFramesPerPacket, totalFrames - frameOffset);
                 var seq = unchecked((uint)Interlocked.Increment(ref _sequence));
                 var timestampUs = chunk.TimestampUs + (ulong)(frameOffset * 1_000_000L / sampleRate);
-                var ssarLen = AudioStreamServer.EncodePcm16Packet(
-                    ssarBuffer,
-                    sourceSpan.Slice(frameOffset * effectiveChannels, frames * effectiveChannels),
-                    effectiveChannels,
-                    wireChannels,
-                    frames,
-                    seq,
-                    timestampUs,
-                    (uint)sampleRate,
-                    chunk.Role);
 
-                // Compute exact frame length up front to allocate one immutable buffer with zero Array.Resize copy.
-                var headerLen = ssarLen <= 125 ? 2 : ssarLen <= 65535 ? 4 : 10;
-                var wsFrame = new byte[headerLen + ssarLen];
-                EncodeWebSocketFrame(wsFrame, ssarBuffer.AsSpan(0, ssarLen), opcode: 0x02);
+                byte[]? sharedMirrorFrame = null;
+                var frameSlice = sourceSpan.Slice(frameOffset * effectiveChannels, frames * effectiveChannels);
+                var rawChunkSlice = chunk.Buffer.AsSpan(frameOffset * channels, frames * channels);
 
                 foreach (var client in _clients.Values)
                 {
-                    client.EnqueueFrame(wsFrame);
+                    if (Volatile.Read(ref client.IsChirping) != 0)
+                    {
+                        continue;
+                    }
+
+                    if (client.IsFullMirror)
+                    {
+                        if (sharedMirrorFrame is null)
+                        {
+                            var ssarLen = AudioStreamServer.EncodePcm16Packet(
+                                ssarBuffer,
+                                frameSlice,
+                                effectiveChannels,
+                                wireChannels,
+                                frames,
+                                seq,
+                                timestampUs,
+                                (uint)sampleRate,
+                                chunk.Role);
+                            var headerLen = ssarLen <= 125 ? 2 : ssarLen <= 65535 ? 4 : 10;
+                            sharedMirrorFrame = new byte[headerLen + ssarLen];
+                            EncodeWebSocketFrame(sharedMirrorFrame, ssarBuffer.AsSpan(0, ssarLen), opcode: 0x02);
+                        }
+
+                        client.EnqueueFrame(sharedMirrorFrame);
+                    }
+                    else
+                    {
+                        clientStereoScratch ??= ArrayPool<float>.Shared.Rent(maxFramesPerPacket * 2);
+                        var stereoSpan = clientStereoScratch.AsSpan(0, frames * 2);
+                        var role = client.Role;
+                        RoomCoordinate coord;
+                        RoleMatrixProcessor proc;
+                        lock (client.RoleLock)
+                        {
+                            coord = new RoomCoordinate(client.RoomX, client.RoomY, client.RoomZ);
+                            if (client.RoleProcessor is null || client.RoleProcessorRate != sampleRate)
+                            {
+                                client.RoleProcessor = new RoleMatrixProcessor(sampleRate, 2);
+                                client.RoleProcessorRate = sampleRate;
+                            }
+                            proc = client.RoleProcessor;
+                            proc.SetRole(role);
+                            RoomPlacementHelper.RouteClientChunk(rawChunkSlice, channels, role, coord, stereoSpan, proc);
+                        }
+
+                        var ssarLen = AudioStreamServer.EncodePcm16Packet(
+                            ssarBuffer,
+                            stereoSpan,
+                            sourceChannels: 2,
+                            wireChannels: 2,
+                            frames,
+                            seq,
+                            timestampUs,
+                            (uint)sampleRate,
+                            role);
+                        var headerLen = ssarLen <= 125 ? 2 : ssarLen <= 65535 ? 4 : 10;
+                        var clientFrame = new byte[headerLen + ssarLen];
+                        EncodeWebSocketFrame(clientFrame, ssarBuffer.AsSpan(0, ssarLen), opcode: 0x02);
+                        client.EnqueueFrame(clientFrame);
+                    }
                 }
 
                 frameOffset += frames;
@@ -511,6 +595,10 @@ public sealed class RelayServer : IDisposable
         }
         finally
         {
+            if (clientStereoScratch is not null)
+            {
+                ArrayPool<float>.Shared.Return(clientStereoScratch);
+            }
             ArrayPool<byte>.Shared.Return(ssarBuffer);
             if (stereoScratch is not null)
             {
@@ -519,15 +607,231 @@ public sealed class RelayServer : IDisposable
         }
     }
 
+    public bool SetClientSpatial(string clientId, OutputRole role, float x, float y, float z)
+    {
+        if (!_clients.TryGetValue(clientId, out var session))
+        {
+            return false;
+        }
+
+        var safeRole = Enum.IsDefined(role) ? role : OutputRole.Mirror;
+        var coord = new RoomCoordinate(x, y, z).Clamped();
+        lock (session.RoleLock)
+        {
+            session.Role = safeRole;
+            session.RoomX = coord.X;
+            session.RoomY = coord.Y;
+            session.RoomZ = coord.Z;
+            session.RoleProcessor?.SetRole(safeRole);
+        }
+
+        var json = JsonSerializer.Serialize(new
+        {
+            type = "role",
+            role = safeRole.ToString(),
+            label = OutputRoleInfo.DisplayName(safeRole),
+            x = Math.Round(coord.X, 2),
+            y = Math.Round(coord.Y, 2),
+            z = Math.Round(coord.Z, 2)
+        });
+        _ = SendControlJsonAsync(clientId, json, CancellationToken.None);
+        return true;
+    }
+
+    public bool SetClientSyncDelay(string clientId, int delayMs)
+    {
+        if (!_clients.TryGetValue(clientId, out var session))
+        {
+            return false;
+        }
+
+        var clamped = Math.Clamp(delayMs, 0, RoomPlacementHelper.MaxSyncDelayMs);
+        Volatile.Write(ref session.SyncDelayMs, clamped);
+        var json = JsonSerializer.Serialize(new { type = "sync", delayMs = clamped });
+        _ = SendControlJsonAsync(clientId, json, CancellationToken.None);
+        return true;
+    }
+
+    public bool SetClientLabel(string clientId, string label)
+    {
+        if (!_clients.TryGetValue(clientId, out var session))
+        {
+            return false;
+        }
+
+        var cleaned = SanitizeLabel(label);
+        session.DisplayName = string.IsNullOrEmpty(cleaned) ? null : cleaned;
+        return true;
+    }
+
+    public bool DisconnectClient(string clientId)
+    {
+        if (string.IsNullOrEmpty(clientId) || !_clients.TryRemove(clientId, out var session))
+        {
+            return false;
+        }
+
+        Interlocked.Decrement(ref _clientCount);
+        session.CloseTransport();
+        return true;
+    }
+
+    public async Task<bool> SendControlJsonAsync(string clientId, string json, CancellationToken token)
+    {
+        if (!_clients.TryGetValue(clientId, out var session) || Volatile.Read(ref session.Closed) != 0)
+        {
+            return false;
+        }
+
+        var payload = Encoding.UTF8.GetBytes(json);
+        var headerLen = payload.Length <= 125 ? 2 : payload.Length <= 65535 ? 4 : 10;
+        var frame = new byte[headerLen + payload.Length];
+        EncodeWebSocketFrame(frame, payload, opcode: 0x01);
+
+        try
+        {
+            await SendRawFrameAsync(session, frame, token).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Temporarily mutes music on ONLY the target client and streams a mono-stereo acoustic chirp
+    /// through that exact client's WebSocket -> jitter buffer -> Bluetooth -> speaker chain.
+    /// </summary>
+    public async Task<bool> PlayChirpOnClientAsync(
+        string clientId,
+        float[] monoChirp,
+        int sampleRate,
+        CancellationToken token,
+        int trailingSilenceMs = 150)
+    {
+        if (!_clients.TryGetValue(clientId, out var session) || Volatile.Read(ref session.Closed) != 0 || monoChirp.Length == 0)
+        {
+            return false;
+        }
+
+        if (Interlocked.Exchange(ref session.IsChirping, 1) != 0)
+        {
+            return false;
+        }
+
+        const int chunkFrames = 480; // 10 ms at 48 kHz
+        var stereo = ArrayPool<float>.Shared.Rent(chunkFrames * 2);
+        var ssarBuffer = ArrayPool<byte>.Shared.Rent(MaxPacketPayload);
+        try
+        {
+            var silenceFrames = Math.Max(0, (int)(sampleRate * (trailingSilenceMs / 1000.0)));
+            var totalFrames = monoChirp.Length + silenceFrames;
+            var sw = Stopwatch.StartNew();
+            var sentFrames = 0;
+
+            while (sentFrames < totalFrames && !token.IsCancellationRequested && Volatile.Read(ref session.Closed) == 0)
+            {
+                var frames = Math.Min(chunkFrames, totalFrames - sentFrames);
+                for (var f = 0; f < frames; f++)
+                {
+                    var idx = sentFrames + f;
+                    var sample = idx < monoChirp.Length ? monoChirp[idx] : 0f;
+                    stereo[f * 2] = sample;
+                    stereo[f * 2 + 1] = sample;
+                }
+
+                var seq = unchecked((uint)Interlocked.Increment(ref _sequence));
+                var ts = (ulong)Math.Max(0, _clock.Elapsed.TotalMicroseconds);
+                var ssarLen = AudioStreamServer.EncodePcm16Packet(
+                    ssarBuffer,
+                    stereo.AsSpan(0, frames * 2),
+                    sourceChannels: 2,
+                    wireChannels: 2,
+                    frames,
+                    seq,
+                    ts,
+                    (uint)sampleRate,
+                    OutputRole.Mirror);
+                var headerLen = ssarLen <= 125 ? 2 : ssarLen <= 65535 ? 4 : 10;
+                var wsFrame = new byte[headerLen + ssarLen];
+                EncodeWebSocketFrame(wsFrame, ssarBuffer.AsSpan(0, ssarLen), opcode: 0x02);
+                session.EnqueueFrame(wsFrame);
+
+                sentFrames += frames;
+                var targetMs = sentFrames * 1000.0 / sampleRate;
+                var waitMs = (int)Math.Floor(targetMs - sw.Elapsed.TotalMilliseconds);
+                if (waitMs >= 2)
+                {
+                    await Task.Delay(waitMs, token).ConfigureAwait(false);
+                }
+            }
+
+            return !token.IsCancellationRequested;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(stereo);
+            ArrayPool<byte>.Shared.Return(ssarBuffer);
+            Interlocked.Exchange(ref session.IsChirping, 0);
+        }
+    }
+
+    private static string SanitizeLabel(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = raw.Trim();
+        var sb = new StringBuilder(Math.Min(48, trimmed.Length));
+        foreach (var ch in trimmed)
+        {
+            if (sb.Length >= 48)
+            {
+                break;
+            }
+            if (!char.IsControl(ch))
+            {
+                sb.Append(ch);
+            }
+        }
+        return sb.ToString();
+    }
+
     public RelayServerStats GetStats()
     {
         var list = _clients.Values
-            .Select(c => new RelayClientInfo(
-                c.Id,
-                c.RemoteEndPoint,
-                Interlocked.Read(ref c.PacketsSent),
-                Interlocked.Read(ref c.DroppedPackets),
-                c.ConnectedUtc))
+            .Select(c =>
+            {
+                float rx, ry, rz;
+                lock (c.RoleLock)
+                {
+                    rx = c.RoomX;
+                    ry = c.RoomY;
+                    rz = c.RoomZ;
+                }
+                return new RelayClientInfo(
+                    c.Id,
+                    c.RemoteEndPoint,
+                    Interlocked.Read(ref c.PacketsSent),
+                    Interlocked.Read(ref c.DroppedPackets),
+                    c.ConnectedUtc)
+                {
+                    Role = c.Role,
+                    SyncDelayMs = Volatile.Read(ref c.SyncDelayMs),
+                    DisplayName = c.DisplayName,
+                    RoomX = rx,
+                    RoomY = ry,
+                    RoomZ = rz,
+                    IsChirping = Volatile.Read(ref c.IsChirping) != 0
+                };
+            })
             .OrderBy(c => c.ConnectedUtc)
             .ToList();
 
@@ -1163,6 +1467,10 @@ public sealed class RelayServer : IDisposable
                     EncodeWebSocketFrame(pongFrame, payloadBuf.AsSpan(0, len), opcode: 0x0A);
                     await SendRawFrameAsync(session, pongFrame, linked.Token).ConfigureAwait(false);
                 }
+                else if (opcode == 0x01 && len > 0)
+                {
+                    HandleClientTextMessage(session, Encoding.UTF8.GetString(payloadBuf, 0, len));
+                }
             }
         }
         catch
@@ -1184,6 +1492,33 @@ public sealed class RelayServer : IDisposable
             session.CloseTransport();
             try { await writerTask.ConfigureAwait(false); } catch { }
             session.Dispose();
+        }
+    }
+
+    private static void HandleClientTextMessage(ClientSession session, string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("type", out var typeProp))
+            {
+                return;
+            }
+
+            if (string.Equals(typeProp.GetString(), "hello", StringComparison.OrdinalIgnoreCase) &&
+                root.TryGetProperty("name", out var nameProp) &&
+                nameProp.ValueKind == JsonValueKind.String)
+            {
+                var cleaned = SanitizeLabel(nameProp.GetString());
+                if (!string.IsNullOrEmpty(cleaned))
+                {
+                    session.DisplayName = cleaned;
+                }
+            }
+        }
+        catch
+        {
         }
     }
 
@@ -1335,8 +1670,13 @@ public sealed class RelayServer : IDisposable
 <body>
 <div class="card">
   <div class="badge" id="status">LOCKED · PASSWORD REQUIRED</div>
+  <div class="badge" id="roleBadge" style="margin-left:6px;display:none;background:rgba(56,189,248,.16);color:#38BDF8;">MIRROR</div>
   <h1>SoundShare Listener</h1>
   <p class="sub">No app install required. Enter the host password to stream audio and tune EQ, stereo width, and sync just for this device.</p>
+
+  <div class="pwd-row">
+    <input id="devName" type="text" autocomplete="off" placeholder="Device name (e.g. Corner Phone L)" maxlength="48">
+  </div>
 
   <div class="pwd-row">
     <input id="pin" type="password" autocomplete="off" placeholder="Server password" maxlength="64">
@@ -1382,6 +1722,15 @@ public sealed class RelayServer : IDisposable
       <button class="chip" data-buf="200" type="button">Safe 200</button>
     </div>
 
+    <div class="row"><span>Extra Sync Delay (align BT speakers)</span><span class="val" id="delayVal">0 ms</span></div>
+    <input id="syncDelay" type="range" min="0" max="500" step="1" value="0">
+    <div class="lat-chips" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:6px;">
+      <button class="chip" id="dMinus10" type="button">-10 ms</button>
+      <button class="chip" id="dMinus1" type="button">-1 ms</button>
+      <button class="chip" id="dPlus1" type="button">+1 ms</button>
+      <button class="chip" id="dPlus10" type="button">+10 ms</button>
+    </div>
+
     <div class="switch-row">
       <span>Night mode (compress loud peaks)</span>
       <input id="night" type="checkbox" style="width:18px;height:18px;accent-color:#5EEAD4;">
@@ -1411,6 +1760,51 @@ let ws = null, ctx = null, bassNode = null, midNode = null, trebNode = null, com
 let nextTime = 0, pkts = 0, retryMs = 600, retryTimer = null, wakeLock = null;
 let targetLeadSec = 0.09, widthFactor = 1.0;
 let clockSample = null, lastPlaybackAt = -Infinity, latencyTimer = null;
+
+function effectiveLeadSec() {
+  return targetLeadSec + (Number($('syncDelay').value) || 0) / 1000;
+}
+
+function detectDeviceName() {
+  const ua = navigator.userAgent || '';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? 'Android Phone' : 'Android Tablet';
+  if (/Windows/i.test(ua)) return 'Windows PC';
+  if (/Mac/i.test(ua)) return 'Mac';
+  return 'Web Listener';
+}
+
+function sendHello(socket) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  const name = ($('devName').value || '').trim() || detectDeviceName();
+  try { socket.send(JSON.stringify({ type: 'hello', name: name.slice(0, 48) })); } catch {}
+}
+
+function handleControlMessage(text) {
+  let msg;
+  try { msg = JSON.parse(text); } catch { return; }
+  if (!msg || !msg.type) return;
+  if (msg.type === 'sync' && Number.isFinite(msg.delayMs)) {
+    const d = Math.max(0, Math.min(500, Math.round(msg.delayMs)));
+    $('syncDelay').value = d;
+    if (ctx) nextTime = ctx.currentTime + effectiveLeadSec();
+    updateLabels();
+    savePrefs();
+  } else if (msg.type === 'role' && msg.role) {
+    const badge = $('roleBadge');
+    const lbl = (msg.label || msg.role).toUpperCase();
+    let suffix = '';
+    if (Number.isFinite(msg.x) && Number.isFinite(msg.y)) {
+      const deg = Math.round(Math.atan2(msg.x, msg.y) * 180 / Math.PI);
+      if (msg.z >= 0.45) suffix = ' · TOP';
+      else if (msg.z <= -0.45) suffix = ' · SUB';
+      else if (Math.abs(msg.x) > 0.1 || Math.abs(msg.y) > 0.1) suffix = ` · ${deg > 0 ? '+' : ''}${deg}°`;
+    }
+    badge.textContent = lbl + suffix;
+    badge.style.display = 'inline-block';
+  }
+}
 // Coalesce small WebSocket chunks into ~20 ms AudioBuffers to eliminate micro-buffer crackling.
 let coalCh = 0, coalSr = 0, coalLen = 0, coalCap = 0, coalBufs = null, coalFirstView = null;
 
@@ -1423,7 +1817,8 @@ function flushCoalesced(forceSnap) {
   const frames = coalLen, ch = coalCh, sr = coalSr;
   const ab = ctx.createBuffer(ch, frames, sr);
   const currentTime = ctx.currentTime;
-  const snapped = forceSnap || nextTime < currentTime + 0.015 || nextTime > currentTime + targetLeadSec + 0.16;
+  const effLead = effectiveLeadSec();
+  const snapped = forceSnap || nextTime < currentTime + 0.015 || nextTime > currentTime + effLead + 0.16;
   const fadeSamples = snapped ? Math.min(64, Math.floor(frames / 2)) : 0;
 
   for (let c = 0; c < ch; c++) {
@@ -1436,7 +1831,7 @@ function flushCoalesced(forceSnap) {
   }
 
   if (snapped) {
-    nextTime = currentTime + targetLeadSec;
+    nextTime = currentTime + effLead;
   }
 
   const src = ctx.createBufferSource();
@@ -1502,6 +1897,7 @@ function updateLabels() {
   $('trebVal').textContent = fmtDb($('treb').value);
   $('widthVal').textContent = $('width').value + '%';
   $('bufVal').textContent = $('buf').value + ' ms';
+  $('delayVal').textContent = $('syncDelay').value + ' ms';
   $('muteBtn').textContent = muted ? 'Unmute' : 'Mute';
   document.querySelectorAll('#presets .chip').forEach(b => b.classList.toggle('active', b.dataset.preset === currentPreset));
   const curBuf = Number($('buf').value);
@@ -1513,7 +1909,8 @@ function savePrefs() {
     localStorage.setItem(PREF_KEY, JSON.stringify({
       preset: currentPreset, vol: $('vol').value, bass: $('bass').value,
       mid: $('mid').value, treb: $('treb').value, width: $('width').value,
-      buf: $('buf').value, night: $('night').checked
+      buf: $('buf').value, syncDelay: $('syncDelay').value,
+      devName: $('devName').value, night: $('night').checked
     }));
   } catch {}
 }
@@ -1521,15 +1918,19 @@ function savePrefs() {
 function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY) || 'null');
-    if (!p) return;
-    currentPreset = p.preset || 'flat';
-    if (p.vol != null) $('vol').value = p.vol;
-    if (p.bass != null) $('bass').value = p.bass;
-    if (p.mid != null) $('mid').value = p.mid;
-    if (p.treb != null) $('treb').value = p.treb;
-    if (p.width != null) $('width').value = p.width;
-    if (p.buf != null) $('buf').value = p.buf;
-    if (p.night != null) $('night').checked = !!p.night;
+    if (p) {
+      currentPreset = p.preset || 'flat';
+      if (p.vol != null) $('vol').value = p.vol;
+      if (p.bass != null) $('bass').value = p.bass;
+      if (p.mid != null) $('mid').value = p.mid;
+      if (p.treb != null) $('treb').value = p.treb;
+      if (p.width != null) $('width').value = p.width;
+      if (p.buf != null) $('buf').value = p.buf;
+      if (p.syncDelay != null) $('syncDelay').value = p.syncDelay;
+      if (p.devName) $('devName').value = p.devName;
+      if (p.night != null) $('night').checked = !!p.night;
+    }
+    if (!$('devName').value) $('devName').value = detectDeviceName();
   } catch {}
 }
 
@@ -1576,12 +1977,24 @@ document.querySelectorAll('#latChips .chip').forEach(btn => {
 });
 $('vol').oninput = () => { updateLabels(); applyAudioNodes(); savePrefs(); };
 $('buf').oninput = () => { updateLabels(); savePrefs(); };
+$('syncDelay').oninput = () => { updateLabels(); savePrefs(); };
+$('devName').onchange = () => { savePrefs(); sendHello(ws); };
+function nudgeDelay(delta) {
+  const next = Math.max(0, Math.min(500, (Number($('syncDelay').value) || 0) + delta));
+  $('syncDelay').value = next;
+  if (ctx) nextTime = ctx.currentTime + effectiveLeadSec();
+  updateLabels(); savePrefs();
+}
+$('dMinus10').onclick = () => nudgeDelay(-10);
+$('dMinus1').onclick = () => nudgeDelay(-1);
+$('dPlus1').onclick = () => nudgeDelay(1);
+$('dPlus10').onclick = () => nudgeDelay(10);
 $('night').onchange = () => { currentPreset = 'custom'; updateLabels(); applyAudioNodes(); savePrefs(); };
 $('muteBtn').onclick = () => { muted = !muted; updateLabels(); applyAudioNodes(); };
 $('resetBtn').onclick = () => {
   currentPreset = 'flat'; muted = false;
   $('vol').value = 100; $('bass').value = 0; $('mid').value = 0;
-  $('treb').value = 0; $('width').value = 100; $('buf').value = 90; $('night').checked = false;
+  $('treb').value = 0; $('width').value = 100; $('buf').value = 90; $('syncDelay').value = 0; $('night').checked = false;
   updateLabels(); applyAudioNodes(); savePrefs();
 };
 
@@ -1689,6 +2102,7 @@ function connect() {
     showError('');
     setStatus('CONNECTED · LIVE', '#5EEAD4');
     $('tuning').classList.add('live');
+    sendHello(socket);
     let nextClockSample = 0;
     latencyTimer = setInterval(() => {
       const now = performance.now();
@@ -1707,7 +2121,9 @@ function connect() {
   };
   socket.onerror = () => { try { socket.close(); } catch {} };
   socket.onmessage = (ev) => {
-    if (ws !== socket || !ctx || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 24) return;
+    if (ws !== socket) return;
+    if (typeof ev.data === 'string') { handleControlMessage(ev.data); return; }
+    if (!ctx || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 24) return;
     const view = new DataView(ev.data);
     if (view.getUint8(0) !== 83 || view.getUint8(1) !== 83 || view.getUint8(2) !== 65 || view.getUint8(3) !== 82) return;
     const ch = view.getUint8(5);

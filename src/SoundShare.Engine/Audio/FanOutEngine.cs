@@ -613,6 +613,26 @@ public sealed class FanOutEngine : IDisposable
 
     public RelayServerStats GetRelayServerStats() => _relayServer.GetStats();
 
+    public RelayServer RelayServer => _relayServer;
+
+    public bool SetRelayClientSpatial(string clientId, OutputRole role, float x, float y, float z) =>
+        _relayServer.SetClientSpatial(clientId, role, x, y, z);
+
+    public bool SetRelayClientSyncDelay(string clientId, int delayMs) =>
+        _relayServer.SetClientSyncDelay(clientId, delayMs);
+
+    public bool SetRelayClientLabel(string clientId, string label) =>
+        _relayServer.SetClientLabel(clientId, label);
+
+    public bool DisconnectRelayClient(string clientId) =>
+        _relayServer.DisconnectClient(clientId);
+
+    public Task<bool> PlayChirpOnRelayClientAsync(string clientId, CancellationToken token)
+    {
+        var chirp = LatencyMeasurer.BuildChirp(48000, 350, 300, 3500);
+        return _relayServer.PlayChirpOnClientAsync(clientId, chirp, 48000, token, trailingSilenceMs: 120);
+    }
+
     public void Stop()
     {
         lock (_lifecycleGate)
@@ -940,6 +960,19 @@ public sealed class FanOutEngine : IDisposable
                 foreach (var sink in sinks)
                 {
                     sink.Push(_scratch, samples);
+                }
+
+                // Keep Click sync identical across Wi-Fi relay & UDP clients too.
+                if (_clickSync)
+                {
+                    if (_networkStream.IsActive)
+                    {
+                        _networkStream.SendFloatSamples(_scratch, samples, rate, channels, _networkRole);
+                    }
+                    if (_relayServer.ClientCount > 0)
+                    {
+                        _relayServer.BroadcastFloatSamples(_scratch, samples, rate, channels, OutputRole.Mirror);
+                    }
                 }
             }
         }

@@ -105,6 +105,189 @@ public sealed class LatencyMeasurer
     public Task<LatencyMeasurement> MeasureOnceAsync(string renderDeviceId, string captureDeviceId, CancellationToken token, int warmUpMs = 250) =>
         Task.Run(() => Measure(renderDeviceId, captureDeviceId, token, warmUpMs), token);
 
+    /// <summary>
+    /// Measures true end-to-end acoustic latency of a Wi-Fi relay client (WebSocket + jitter buffer
+    /// + Bluetooth codec + speaker) by streaming the reference chirp to that single client and
+    /// cross-correlating the host microphone recording.
+    /// </summary>
+    public async Task<LatencyMeasurement> MeasureRelayClientAsync(
+        SoundShare.Engine.Network.RelayServer relay,
+        string clientId,
+        string clientName,
+        string captureDeviceId,
+        CancellationToken token,
+        int repetitions = 2,
+        int maxAttempts = 4,
+        int warmUpMs = 250)
+    {
+        ArgumentNullException.ThrowIfNull(relay);
+        var samples = new List<LatencyMeasurement>();
+        LatencyMeasurement? lastFailure = null;
+        var attempts = 0;
+
+        while (samples.Count < repetitions && attempts < maxAttempts && !token.IsCancellationRequested)
+        {
+            attempts++;
+            var measurement = await MeasureRelayOnceAsync(relay, clientId, clientName, captureDeviceId, token, warmUpMs)
+                .ConfigureAwait(false);
+            if (measurement.Success)
+            {
+                samples.Add(measurement);
+            }
+            else if (lastFailure is null || measurement.Confidence > lastFailure.Confidence)
+            {
+                lastFailure = measurement;
+            }
+
+            if (samples.Count < repetitions && !token.IsCancellationRequested)
+            {
+                await Task.Delay(180, token).ConfigureAwait(false);
+            }
+        }
+
+        if (samples.Count == 0)
+        {
+            return lastFailure ?? new LatencyMeasurement(clientId, clientName, 0, 0, 0, false, "No measurement");
+        }
+
+        var ordered = samples.OrderBy(s => s.LatencyMs).ToList();
+        var median = ordered.Count % 2 == 1
+            ? ordered[ordered.Count / 2].LatencyMs
+            : (ordered[ordered.Count / 2 - 1].LatencyMs + ordered[ordered.Count / 2].LatencyMs) / 2.0;
+        var spread = ordered[^1].LatencyMs - ordered[0].LatencyMs;
+        return new LatencyMeasurement(
+            clientId,
+            clientName,
+            median,
+            samples.Max(s => s.Confidence),
+            samples.Max(s => s.Level),
+            true,
+            null,
+            spread,
+            samples.Count,
+            spread <= 90 || (samples.Count == 1 && samples[0].Confidence >= 0.35));
+    }
+
+    private static async Task<LatencyMeasurement> MeasureRelayOnceAsync(
+        SoundShare.Engine.Network.RelayServer relay,
+        string clientId,
+        string clientName,
+        string captureDeviceId,
+        CancellationToken token,
+        int warmUpMs)
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        MMDevice? mic = null;
+        try
+        {
+            mic = enumerator.GetDevice(captureDeviceId);
+        }
+        catch (Exception ex)
+        {
+            mic?.Dispose();
+            return new LatencyMeasurement(clientId, clientName, 0, 0, 0, false, ex.Message);
+        }
+
+        try
+        {
+            const int chirpRate = 48000;
+            var chirp = BuildChirp(chirpRate, ChirpMs, ChirpStartHz, ChirpEndHz);
+            using var capture = new WasapiCapture(mic);
+            var micFormat = capture.WaveFormat;
+            var maxFrames = micFormat.SampleRate * MaxRecordingSeconds;
+            var mono = new List<float>(Math.Min(maxFrames, micFormat.SampleRate * 3));
+            var gate = new object();
+            var capturedFrames = 0;
+
+            capture.DataAvailable += (_, e) =>
+            {
+                if (e.BytesRecorded <= 0)
+                {
+                    return;
+                }
+
+                var rentedSize = e.BytesRecorded / Math.Max(1, micFormat.BitsPerSample / 8) + 16;
+                var scratch = ArrayPool<float>.Shared.Rent(rentedSize);
+                try
+                {
+                    var sampleCount = PcmConvert.ToFloat(e.Buffer, e.BytesRecorded, micFormat, scratch);
+                    if (sampleCount <= 0)
+                    {
+                        return;
+                    }
+
+                    var channels = micFormat.Channels;
+                    var frames = sampleCount / channels;
+                    lock (gate)
+                    {
+                        var remaining = maxFrames - capturedFrames;
+                        if (remaining <= 0)
+                        {
+                            return;
+                        }
+
+                        var toTake = Math.Min(frames, remaining);
+                        for (var frame = 0; frame < toTake; frame++)
+                        {
+                            var sum = 0f;
+                            var baseIndex = frame * channels;
+                            for (var channel = 0; channel < channels; channel++)
+                            {
+                                sum += scratch[baseIndex + channel];
+                            }
+                            mono.Add(sum / channels);
+                        }
+                        capturedFrames += toTake;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(scratch);
+                }
+            };
+
+            capture.StartRecording();
+            await Task.Delay(warmUpMs, token).ConfigureAwait(false);
+
+            int startFrames;
+            lock (gate)
+            {
+                startFrames = capturedFrames;
+            }
+
+            var sent = await relay.PlayChirpOnClientAsync(clientId, chirp, chirpRate, token, trailingSilenceMs: 250)
+                .ConfigureAwait(false);
+            if (!sent)
+            {
+                capture.StopRecording();
+                return new LatencyMeasurement(clientId, clientName, 0, 0, 0, false, "Client unavailable for chirp");
+            }
+
+            await Task.Delay((int)(MaxLatencyMs + 100), token).ConfigureAwait(false);
+            capture.StopRecording();
+
+            float[] recording;
+            lock (gate)
+            {
+                recording = mono.ToArray();
+            }
+
+            return Analyze(clientId, clientName, recording, micFormat.SampleRate, startFrames);
+        }
+        catch (OperationCanceledException)
+        {
+            return new LatencyMeasurement(clientId, clientName, 0, 0, 0, false, "Cancelled");
+        }
+        catch (Exception ex)
+        {
+            return new LatencyMeasurement(clientId, clientName, 0, 0, 0, false, ex.Message);
+        }
+        finally
+        {
+            mic.Dispose();
+        }
+    }
+
     private static LatencyMeasurement Measure(string renderDeviceId, string captureDeviceId, CancellationToken token, int warmUpMs = 250)
     {
         using var enumerator = new MMDeviceEnumerator();

@@ -104,6 +104,16 @@ public sealed class RelayServerSettings
     public bool FanOutBluetoothOnClient { get; set; }
 }
 
+public sealed class RoomNodeSetting
+{
+    public string Label { get; set; } = string.Empty;
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float Z { get; set; }
+    public string Role { get; set; } = nameof(OutputRole.Mirror);
+    public int DelayMs { get; set; }
+}
+
 public sealed class AppSettings
 {
     private static readonly JsonSerializerOptions Options = new()
@@ -129,6 +139,8 @@ public sealed class AppSettings
     public RelayServerSettings Relay { get; set; } = new();
 
     public Dictionary<string, DeviceSetting> Devices { get; set; } = new();
+
+    public Dictionary<string, RoomNodeSetting> RoomNodes { get; set; } = new();
 
     private static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SoundShare");

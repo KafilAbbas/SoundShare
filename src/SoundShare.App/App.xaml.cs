@@ -80,6 +80,20 @@ public partial class App : Application
             demoVm.ArmDemo();
         }
 
+        var pageIndex = Array.IndexOf(e.Args, "--page");
+        if (pageIndex >= 0 && pageIndex + 1 < e.Args.Length
+            && window.DataContext is ViewModels.MainViewModel pageVm)
+        {
+            var pageName = e.Args[pageIndex + 1].Trim().ToLowerInvariant();
+            pageVm.NavigateTo(pageName switch
+            {
+                "sound" or "eq" or "3d" => ViewModels.AppPage.Sound,
+                "network" or "wifi" or "relay" or "clients" => ViewModels.AppPage.Network,
+                "system" or "stats" or "telemetry" => ViewModels.AppPage.Telemetry,
+                _ => ViewModels.AppPage.Outputs
+            });
+        }
+
         var index = Array.IndexOf(e.Args, "--screenshot");
         if (index < 0 || index + 1 >= e.Args.Length)
         {
@@ -114,15 +128,15 @@ public partial class App : Application
 
         root.UpdateLayout();
 
-        var width = (int)Math.Ceiling(root.ActualWidth);
-        var height = (int)Math.Ceiling(root.ActualHeight);
+        var width = (int)Math.Ceiling(window.ActualWidth > 0 ? window.ActualWidth : root.ActualWidth);
+        var height = (int)Math.Ceiling(window.ActualHeight > 0 ? window.ActualHeight : root.ActualHeight);
         if (width <= 0 || height <= 0)
         {
             return;
         }
 
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(root);
+        bitmap.Render(window);
 
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));

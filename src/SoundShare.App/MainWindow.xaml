@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:SoundShare.App.Controls"
         Title="SoundShare"
-        Width="1160" Height="878" MinWidth="1000" MinHeight="720"
+        Width="1060" Height="690" MinWidth="960" MinHeight="620"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         TextOptions.TextFormattingMode="Display"
@@ -15,13 +15,13 @@
     <Window.Resources>
         <DataTemplate x:Key="SourceItemTemplate">
             <StackPanel>
-                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
-                <TextBlock Text="{Binding SpecLabel}" FontSize="11" Foreground="{StaticResource FaintBrush}" Margin="0,2,0,0" />
+                <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding SpecLabel}" FontSize="10.5" Foreground="{StaticResource FaintBrush}" Margin="0,1,0,0" />
             </StackPanel>
         </DataTemplate>
 
         <DataTemplate x:Key="DeviceCardTemplate">
-            <Border Style="{StaticResource Card}" Width="352" Margin="0,0,14,14">
+            <Border Style="{StaticResource Card}" Width="378" Padding="15" Margin="0,0,12,12">
                 <StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -30,16 +30,16 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <Border Width="42" Height="42" CornerRadius="13" Background="#12FFFFFF">
-                            <controls:KindIcon Width="22" Height="22" Kind="{Binding Kind}" Accent="{Binding IconBrush}"
+                        <Border Width="40" Height="40" CornerRadius="12" Background="#12FFFFFF">
+                            <controls:KindIcon Width="20" Height="20" Kind="{Binding Kind}" Accent="{Binding IconBrush}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
 
-                        <StackPanel Grid.Column="1" Margin="12,0,10,0" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                        <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
                                        Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="{StaticResource FaintBrush}"
-                                       Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="{StaticResource FaintBrush}"
+                                       Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
 
                         <ToggleButton Grid.Column="2" Style="{StaticResource Switch}" VerticalAlignment="Center"
@@ -47,99 +47,167 @@
                                       AutomationProperties.Name="Enable output" />
                     </Grid>
 
-                    <controls:LevelMeter Height="6" Margin="0,14,0,0" Value="{Binding Level}" IsActive="{Binding Enabled}" />
+                    <controls:LevelMeter Height="5" Margin="0,12,0,0" Value="{Binding Level}" IsActive="{Binding Enabled}" />
 
-                    <Grid Margin="0,14,0,0">
+                    <Grid Margin="0,12,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="42" />
+                            <ColumnDefinition Width="40" />
                         </Grid.ColumnDefinitions>
 
                         <ToggleButton Style="{StaticResource ChipToggle}" Content="{Binding MuteLabel}"
                                       IsChecked="{Binding Muted, Mode=TwoWay}" IsEnabled="{Binding CanMute}" VerticalAlignment="Center" />
 
                         <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="1.5"
-                                SmallChange="0.01" LargeChange="0.1" Margin="12,0" VerticalAlignment="Center"
+                                SmallChange="0.01" LargeChange="0.1" Margin="10,0" VerticalAlignment="Center"
                                 Value="{Binding Volume, Mode=TwoWay}" IsEnabled="{Binding Enabled}"
                                 AutomationProperties.Name="Output volume"
                                 ToolTip="Sets this device volume (restored when you stop sharing); above 100% adds digital boost" />
 
-                        <TextBlock Grid.Column="2" Text="{Binding VolumeText}" FontSize="12"
+                        <TextBlock Grid.Column="2" Text="{Binding VolumeText}" FontSize="11.5"
                                    Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" TextAlignment="Right" />
                     </Grid>
 
-                    <Grid Margin="0,8,0,0">
+                    <Grid Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="38" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="54" />
+                            <ColumnDefinition Width="48" />
                         </Grid.ColumnDefinitions>
 
-                        <TextBlock Text="Delay" FontSize="11.5" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="Delay" FontSize="11" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
 
                         <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="500"
-                                SmallChange="1" LargeChange="10" Margin="12,0" VerticalAlignment="Center"
+                                SmallChange="1" LargeChange="10" Margin="8,0" VerticalAlignment="Center"
                                 Value="{Binding DelayMs, Mode=TwoWay}" IsEnabled="{Binding Enabled}"
                                 AutomationProperties.Name="Output delay in milliseconds"
                                 ToolTip="Hold this output back in milliseconds to line it up with slower devices" />
 
-                        <TextBlock Grid.Column="2" Text="{Binding DelayText}" FontSize="12"
+                        <TextBlock Grid.Column="2" Text="{Binding DelayText}" FontSize="11.5"
                                    Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" TextAlignment="Right" />
                     </Grid>
 
-                    <Grid Margin="0,10,0,0">
+                    <Grid Margin="0,8,0,0">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="38" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
 
-                        <TextBlock Text="Role" FontSize="11.5" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <TextBlock Text="Role" FontSize="11" Foreground="{StaticResource FaintBrush}" VerticalAlignment="Center" />
 
-                        <ComboBox Grid.Column="1" Style="{StaticResource PickerCombo}" Height="32"
+                        <ComboBox Grid.Column="1" Style="{StaticResource PickerCombo}" Height="30"
                                   ItemsSource="{Binding RoleOptions}"
                                   SelectedItem="{Binding SelectedRoleOption, Mode=TwoWay}"
                                   IsEnabled="{Binding Enabled}"
                                   AutomationProperties.Name="Spatial role for output"
-                                  ToolTip="Assign this device a spatial role: Full mirror, Binaural 3D headphones, Front, Center, Surround, Height, or Subwoofer">
+                                  ToolTip="Assign a spatial role: Mirror, Binaural 3D headphones, Front, Center, Surround, Height, or Sub">
                             <ComboBox.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Label}" Foreground="{StaticResource TextBrush}" />
+                                    <TextBlock Text="{Binding Label}" FontSize="12" Foreground="{StaticResource TextBrush}" />
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
                     </Grid>
 
-                    <Grid Margin="0,12,0,0">
-                        <TextBlock Text="{Binding StatusText}" FontSize="11.5" Foreground="{Binding StatusBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding BufferText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
+                    <Grid Margin="0,10,0,0">
+                        <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="{Binding StatusBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding BufferText}" FontSize="10.5" Foreground="{StaticResource FaintBrush}"
                                    HorizontalAlignment="Right" VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" MaxWidth="190" />
                     </Grid>
                 </StackPanel>
             </Border>
         </DataTemplate>
+
+        <DataTemplate x:Key="ConnectedClientTemplate">
+            <Border Background="#0BFFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1"
+                    CornerRadius="12" Padding="12,10" Margin="0,0,0,8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Width="34" Height="34" CornerRadius="10" Background="#145EEAD4" VerticalAlignment="Center">
+                            <TextBlock Text="◉" FontSize="14" Foreground="{Binding RoleBadgeBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+
+                        <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding TitleText}" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock FontSize="10.5" Foreground="{StaticResource FaintBrush}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis">
+                                <Run Text="{Binding ShortHost, Mode=OneWay}" />
+                                <Run Text=" · " />
+                                <Run Text="{Binding UptimeText, Mode=OneWay}" />
+                            </TextBlock>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Background="#14FFFFFF" CornerRadius="6" Padding="7,2" Margin="0,0,5,0">
+                                <TextBlock Text="{Binding RoleBadgeText}" FontSize="9.5" FontWeight="Bold"
+                                           Foreground="{Binding RoleBadgeBrush}" />
+                            </Border>
+                            <Border Background="#1438BDF8" CornerRadius="6" Padding="6,2">
+                                <TextBlock Text="{Binding DelayText}" FontSize="9.5" FontWeight="Bold"
+                                           Foreground="{StaticResource AccentBrush2}" />
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid Grid.Row="1" Margin="44,8,0,0">
+                        <TextBlock Text="{Binding StatsText}" FontSize="10.5" Foreground="{Binding StatsBrush}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Style="{StaticResource SmallButton}" Height="25" FontSize="10.5"
+                                    Content="{Binding PingLabel}" Command="{Binding PingCommand}"
+                                    Padding="9,0" Margin="0,0,5,0"
+                                    ToolTip="Play a locate chirp on ONLY this device"
+                                    AutomationProperties.Name="Ping connected device" />
+                            <Button Style="{StaticResource GhostButton}" Content="◎ Place" FontSize="10.5"
+                                    Padding="7,3" Margin="0,0,4,0" Command="{Binding PlaceCommand}"
+                                    ToolTip="Position this device on the 3D Room Calibration Map"
+                                    AutomationProperties.Name="Place connected device in 3D room" />
+                            <Button Style="{StaticResource DangerGhostButton}" Content="Kick"
+                                    Command="{Binding KickCommand}"
+                                    ToolTip="Disconnect this device from the Relay Server"
+                                    AutomationProperties.Name="Disconnect connected device" />
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Border>
+        </DataTemplate>
     </Window.Resources>
 
-    <Border x:Name="ShellBorder" Margin="16" CornerRadius="20" Background="{StaticResource ShellBrush}"
+    <Border x:Name="ShellBorder" Margin="14" CornerRadius="18" Background="{StaticResource ShellBrush}"
             BorderBrush="#26FFFFFF" BorderThickness="1">
         <Border.Effect>
-            <DropShadowEffect BlurRadius="34" ShadowDepth="12" Opacity="0.55" Color="#000000" Direction="270" />
+            <DropShadowEffect BlurRadius="32" ShadowDepth="10" Opacity="0.55" Color="#000000" Direction="270" />
         </Border.Effect>
 
         <Grid>
-            <Border CornerRadius="19" IsHitTestVisible="False">
+            <!-- Subtle Ambient Glows -->
+            <Border CornerRadius="17" IsHitTestVisible="False">
                 <Border.Background>
-                    <RadialGradientBrush Center="0.06,0.0" GradientOrigin="0.06,0.0" RadiusX="0.85" RadiusY="0.75">
-                        <GradientStop Color="#2E5EEAD4" Offset="0" />
+                    <RadialGradientBrush Center="0.05,0.0" GradientOrigin="0.05,0.0" RadiusX="0.8" RadiusY="0.7">
+                        <GradientStop Color="#285EEAD4" Offset="0" />
                         <GradientStop Color="#005EEAD4" Offset="1" />
                     </RadialGradientBrush>
                 </Border.Background>
             </Border>
-            <Border CornerRadius="19" IsHitTestVisible="False">
+            <Border CornerRadius="17" IsHitTestVisible="False">
                 <Border.Background>
-                    <RadialGradientBrush Center="1.0,1.0" GradientOrigin="1.0,1.0" RadiusX="0.75" RadiusY="0.7">
-                        <GradientStop Color="#2638BDF8" Offset="0" />
+                    <RadialGradientBrush Center="1.0,1.0" GradientOrigin="1.0,1.0" RadiusX="0.7" RadiusY="0.65">
+                        <GradientStop Color="#2238BDF8" Offset="0" />
                         <GradientStop Color="#0038BDF8" Offset="1" />
                     </RadialGradientBrush>
                 </Border.Background>
@@ -147,581 +215,889 @@
 
             <Grid>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="48" />
+                    <RowDefinition Height="44" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
-                        <Border Width="28" Height="28" CornerRadius="9" Background="{StaticResource AccentGradient}">
-                            <controls:KindIcon Width="16" Height="16" Kind="BluetoothHeadphones" Accent="{StaticResource InkBrush}"
+                <!-- Top Title Bar -->
+                <Grid Grid.Row="0" Background="#08FFFFFF" MouseLeftButtonDown="OnTitleBarMouseDown">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                        <Border Width="24" Height="24" CornerRadius="7" Background="{StaticResource AccentGradient}">
+                            <controls:KindIcon Width="14" Height="14" Kind="BluetoothHeadphones" Accent="{StaticResource InkBrush}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <TextBlock Text="SoundShare" Margin="10,0,0,0" FontSize="14" FontWeight="SemiBold"
+                        <TextBlock Text="SoundShare" Margin="9,0,0,0" FontSize="13.5" FontWeight="SemiBold"
                                    Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" />
-                        <Border Background="#14FFFFFF" CornerRadius="6" Padding="6,2" Margin="10,1,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="ALPHA" FontSize="9" FontWeight="Bold" Foreground="{StaticResource DimBrush}" />
+                        <Border Background="#12FFFFFF" CornerRadius="5" Padding="6,1.5" Margin="8,1,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="SPATIAL" FontSize="8.5" FontWeight="Bold" Foreground="{StaticResource DimBrush}" />
                         </Border>
+
+                        <Border Width="1" Height="14" Background="#1FFFFFFF" Margin="14,0" VerticalAlignment="Center" />
+
+                        <Ellipse Width="7" Height="7" Fill="{Binding TopStatusBrush}" VerticalAlignment="Center" Margin="0,1,6,0" />
+                        <TextBlock Text="{Binding TopStatusText}" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0">
                         <Button Style="{StaticResource WindowButton}" Content="—" Click="OnMinimizeClick" ToolTip="Minimize" AutomationProperties.Name="Minimize window" />
-                        <Button Style="{StaticResource CloseButton}" Content="✕" Click="OnCloseClick" Margin="4,0,0,0" ToolTip="Close" AutomationProperties.Name="Close window" />
+                        <Button Style="{StaticResource CloseButton}" Content="✕" Click="OnCloseClick" Margin="3,0,0,0" ToolTip="Close" AutomationProperties.Name="Close window" />
                     </StackPanel>
                 </Grid>
 
+                <!-- Main Shell: Compact Left Nav Sidebar + Multi-Page Content -->
                 <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="380" />
+                        <ColumnDefinition Width="204" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
 
-                    <Border Grid.Column="0" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="0,1,1,0" Padding="26,18,26,22">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
-                            <StackPanel>
-                                <TextBlock Text="CAPTURE SOURCE" Style="{StaticResource Eyebrow}" />
+                    <!-- Left Navigation Sidebar -->
+                    <Border Grid.Column="0" Background="#06FFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="0,1,1,0" Padding="12,14,12,14">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
 
-                                <ComboBox Style="{StaticResource PickerCombo}" Margin="0,10,0,0"
-                                          ItemsSource="{Binding Sources}"
-                                          SelectedItem="{Binding SelectedSource, Mode=TwoWay}"
-                                          ItemTemplate="{StaticResource SourceItemTemplate}"
-                                          AutomationProperties.Name="Capture source device" />
+                            <!-- Navigation Sections -->
+                            <StackPanel Grid.Row="0">
+                                <TextBlock Text="WORKSPACE" Style="{StaticResource Eyebrow}" FontSize="9.5" Margin="10,0,0,8" />
 
-                                <Grid Margin="0,16,0,0">
-                                    <TextBlock Text="System audio" FontSize="12" Foreground="{StaticResource DimBrush}" />
-                                    <TextBlock Text="{Binding SourceSpecText}" FontSize="11.5" Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Right" />
-                                </Grid>
-
-                                <controls:LevelMeter Height="6" Margin="0,9,0,0" Value="{Binding CaptureLevel}" IsActive="True" />
-
-                                <Button Command="{Binding StartStopCommand}" Margin="0,22,0,0" Height="54" ToolTip="Start or stop fan-out">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                                                    <Setter Property="Background" Value="{StaticResource DangerGradient}" />
-                                                    <Setter Property="Foreground" Value="White" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{Binding StartGlyph}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                        <TextBlock Text="{Binding StartLabel}" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-
-                                <TextBlock Text="{Binding FeedbackText}" Foreground="{Binding FeedbackBrush}"
-                                           FontSize="11.5" TextWrapping="Wrap" Margin="2,12,2,0" LineHeight="16" />
-
-                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,20,0,0" />
-
-                                <Grid Margin="0,18,0,0">
-                                    <TextBlock Text="VIRTUAL OUTPUT" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
-                                    <Border HorizontalAlignment="Right" Background="#12FFFFFF" CornerRadius="6" Padding="7,2">
-                                        <TextBlock Text="{Binding VirtualStatusText}" FontSize="9.5" FontWeight="Bold"
-                                                   Foreground="{Binding VirtualStatusBrush}" />
-                                    </Border>
-                                </Grid>
-
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-
-                                    <controls:KindIcon Kind="Virtual" Width="20" Height="20" Margin="0,2,0,0"
-                                                       Accent="{Binding VirtualStatusBrush}" VerticalAlignment="Top" />
-
-                                    <StackPanel Grid.Column="1" Margin="10,0,0,0">
-                                        <TextBlock Text="{Binding VirtualDeviceName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{Binding VirtualHint}" FontSize="11" Foreground="{StaticResource FaintBrush}"
-                                                   TextWrapping="Wrap" LineHeight="15" Margin="0,3,0,0" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <Button Style="{StaticResource SmallButton}" Content="{Binding VirtualActionLabel}"
-                                        Command="{Binding VirtualActionCommand}" HorizontalAlignment="Left" Margin="0,12,0,0"
-                                        ToolTip="Point Windows at the virtual speaker and capture from it" />
-
-                                <Grid Margin="0,14,0,0">
-                                    <TextBlock Text="Follow Windows default" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding FollowDefault, Mode=TwoWay}"
-                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                  AutomationProperties.Name="Follow Windows default output"
-                                                  ToolTip="Automatically capture whatever Windows is playing to" />
-                                </Grid>
-
-                                <Grid Margin="0,12,0,0">
-                                    <TextBlock Text="Silence source while sharing" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding MuteSource, Mode=TwoWay}"
-                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                  AutomationProperties.Name="Silence source while sharing"
-                                                  ToolTip="Mutes the capture device output so you only hear the outputs below" />
-                                </Grid>
-
-                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
-
-                                <Grid Margin="0,18,0,0">
-                                    <TextBlock Text="SPATIAL &amp; EQ" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <Border Background="#12FFFFFF" CornerRadius="6" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding ProfileBadgeText}" FontSize="9.5" FontWeight="Bold"
-                                                       Foreground="{StaticResource AccentBrush}" />
+                                <RadioButton Style="{StaticResource NavTab}" GroupName="MainNav"
+                                             IsChecked="{Binding IsOutputsPage, Mode=OneWay}"
+                                             Command="{Binding ShowOutputsPageCommand}"
+                                             AutomationProperties.Name="Outputs page">
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="♪" FontSize="13" Width="20" TextAlignment="Center" Foreground="{StaticResource AccentBrush}" Margin="0,0,7,0" />
+                                            <TextBlock Text="Outputs" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Border Background="#14FFFFFF" CornerRadius="6" Padding="6,1.5" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding OutputsNavBadgeText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource DimBrush}" />
                                         </Border>
-                                        <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding DspEnabled, Mode=TwoWay}"
-                                                      AutomationProperties.Name="Enable spatial and EQ processing"
-                                                      ToolTip="Toggle real-time EQ, stereo width, and Night Mode dynamics" />
-                                    </StackPanel>
-                                </Grid>
+                                    </Grid>
+                                </RadioButton>
 
-                                <UniformGrid Columns="3" Margin="-3,10,-3,0">
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Flat" Margin="3"
-                                                 IsChecked="{Binding IsFlatProfile, Mode=OneWay}" Command="{Binding SelectFlatCommand}"
-                                                 IsEnabled="{Binding DspEnabled}" AutomationProperties.Name="Flat audio profile" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Music" Margin="3"
-                                                 IsChecked="{Binding IsMusicProfile, Mode=OneWay}" Command="{Binding SelectMusicCommand}"
-                                                 IsEnabled="{Binding DspEnabled}" AutomationProperties.Name="Music audio profile" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Movie" Margin="3"
-                                                 IsChecked="{Binding IsMovieProfile, Mode=OneWay}" Command="{Binding SelectMovieCommand}"
-                                                 IsEnabled="{Binding DspEnabled}" AutomationProperties.Name="Movie audio profile" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Game" Margin="3"
-                                                 IsChecked="{Binding IsGameProfile, Mode=OneWay}" Command="{Binding SelectGameCommand}"
-                                                 IsEnabled="{Binding DspEnabled}" AutomationProperties.Name="Game audio profile" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Night" Margin="3"
-                                                 IsChecked="{Binding IsVoiceNightProfile, Mode=OneWay}" Command="{Binding SelectVoiceNightCommand}"
-                                                 IsEnabled="{Binding DspEnabled}" AutomationProperties.Name="Voice and Night audio profile" />
-                                    <Border Background="#0AFFFFFF" CornerRadius="9" Padding="8,5" Margin="3">
-                                        <TextBlock Text="Custom" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                            <TextBlock.Style>
-                                                <Style TargetType="TextBlock">
-                                                    <Setter Property="Foreground" Value="{StaticResource FaintBrush}" />
+                                <RadioButton Style="{StaticResource NavTab}" GroupName="MainNav"
+                                             IsChecked="{Binding IsSoundPage, Mode=OneWay}"
+                                             Command="{Binding ShowSoundPageCommand}"
+                                             AutomationProperties.Name="Sound and 3D page">
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="◈" FontSize="12" Width="20" TextAlignment="Center" Foreground="{StaticResource AccentBrush2}" Margin="0,0,7,0" />
+                                            <TextBlock Text="Sound &amp; 3D" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Border Background="#14FFFFFF" CornerRadius="6" Padding="6,1.5" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SoundNavBadgeText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush2}" />
+                                        </Border>
+                                    </Grid>
+                                </RadioButton>
+
+                                <RadioButton Style="{StaticResource NavTab}" GroupName="MainNav"
+                                             IsChecked="{Binding IsNetworkPage, Mode=OneWay}"
+                                             Command="{Binding ShowNetworkPageCommand}"
+                                             AutomationProperties.Name="Wi-Fi and Connected Devices page">
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="⇄" FontSize="13" Width="20" TextAlignment="Center" Foreground="{StaticResource AccentBrush}" Margin="0,0,7,0" />
+                                            <TextBlock Text="Wi-Fi &amp; Clients" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Border CornerRadius="7" Padding="6,1.5" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="#14FFFFFF" />
                                                     <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IsCustomProfile}" Value="True">
-                                                            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                                        <DataTrigger Binding="{Binding HasConnectedClients}" Value="True">
+                                                            <Setter Property="Background" Value="#285EEAD4" />
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
-                                            </TextBlock.Style>
-                                        </TextBlock>
-                                    </Border>
-                                </UniformGrid>
-
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="58" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="48" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Bass" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="-12" Maximum="12"
-                                            SmallChange="0.5" LargeChange="2" Margin="6,0" VerticalAlignment="Center"
-                                            Value="{Binding BassDb, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}"
-                                            AutomationProperties.Name="Bass EQ in decibels"
-                                            ToolTip="Low-shelf EQ at 100 Hz (-12 to +12 dB)" />
-                                    <TextBlock Grid.Column="2" Text="{Binding BassText}" FontSize="11" Foreground="{StaticResource DimBrush}"
-                                               VerticalAlignment="Center" TextAlignment="Right" />
-                                </Grid>
-
-                                <Grid Margin="0,4,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="58" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="48" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Dialogue" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="-6" Maximum="12"
-                                            SmallChange="0.5" LargeChange="2" Margin="6,0" VerticalAlignment="Center"
-                                            Value="{Binding DialogueDb, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}"
-                                            AutomationProperties.Name="Dialogue clarity EQ in decibels"
-                                            ToolTip="Peaking vocal clarity EQ at 2.2 kHz (-6 to +12 dB)" />
-                                    <TextBlock Grid.Column="2" Text="{Binding DialogueText}" FontSize="11" Foreground="{StaticResource DimBrush}"
-                                               VerticalAlignment="Center" TextAlignment="Right" />
-                                </Grid>
-
-                                <Grid Margin="0,4,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="58" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="48" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Treble" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="-12" Maximum="12"
-                                            SmallChange="0.5" LargeChange="2" Margin="6,0" VerticalAlignment="Center"
-                                            Value="{Binding TrebleDb, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}"
-                                            AutomationProperties.Name="Treble EQ in decibels"
-                                            ToolTip="High-shelf EQ at 8 kHz (-12 to +12 dB)" />
-                                    <TextBlock Grid.Column="2" Text="{Binding TrebleText}" FontSize="11" Foreground="{StaticResource DimBrush}"
-                                               VerticalAlignment="Center" TextAlignment="Right" />
-                                </Grid>
-
-                                <Grid Margin="0,4,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="58" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="48" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Width" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="2"
-                                            SmallChange="0.05" LargeChange="0.2" Margin="6,0" VerticalAlignment="Center"
-                                            Value="{Binding StereoWidth, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}"
-                                            AutomationProperties.Name="Stereo width"
-                                            ToolTip="Mid/Side stereo width (0% mono, 100% original, up to 200% wide)" />
-                                    <TextBlock Grid.Column="2" Text="{Binding StereoWidthText}" FontSize="11" Foreground="{StaticResource AccentBrush}"
-                                               VerticalAlignment="Center" TextAlignment="Right" />
-                                </Grid>
-
-                                <Grid Margin="0,10,0,0">
-                                    <TextBlock Text="Night mode (dynamics)" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding NightMode, Mode=TwoWay}"
-                                                  IsEnabled="{Binding DspEnabled}" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                  AutomationProperties.Name="Night mode dynamic range compression"
-                                                  ToolTip="Softly compresses loud peaks while lifting quiet dialogue" />
-                                </Grid>
-
-                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
-
-                                <Grid Margin="0,18,0,0">
-                                    <TextBlock Text="3D HEADPHONE STAGE" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <Border Background="#12FFFFFF" CornerRadius="6" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding SpatialBadgeText}" FontSize="9.5" FontWeight="Bold"
-                                                       Foreground="{StaticResource AccentBrush2}" />
+                                            </Border.Style>
+                                            <TextBlock Text="{Binding ConnectedClientsBadgeText}" FontSize="9.5" FontWeight="Bold">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{StaticResource DimBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasConnectedClients}" Value="True">
+                                                                <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
                                         </Border>
-                                        <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding SpatialEnabled, Mode=TwoWay}"
-                                                      AutomationProperties.Name="Enable 3D headphone binaural spatializer"
-                                                      ToolTip="Virtualize surround and overhead height speakers on stereo headphones" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <Border Background="#0AFFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1"
-                                        CornerRadius="12" Margin="0,10,0,0" Padding="8,6">
-                                    <controls:SpatialStageView Height="124" Mode="{Binding SelectedSpatialMode}"
-                                                               IsSpatialEnabled="{Binding SpatialEnabled}"
-                                                               RoomSize="{Binding RoomSize}"
-                                                               AutomationProperties.Name="Virtual 3D speaker layout radar" />
-                                </Border>
-
-                                <UniformGrid Columns="4" Margin="-3,10,-3,0">
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="2.0" Margin="3"
-                                                 IsChecked="{Binding IsStereoRoomMode, Mode=OneWay}" Command="{Binding SelectStereoRoomCommand}"
-                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Stereo room mode" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="5.1" Margin="3"
-                                                 IsChecked="{Binding IsVirtual51Mode, Mode=OneWay}" Command="{Binding SelectVirtual51Command}"
-                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Virtual 5.1 surround mode" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="7.1" Margin="3"
-                                                 IsChecked="{Binding IsVirtual71Mode, Mode=OneWay}" Command="{Binding SelectVirtual71Command}"
-                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Virtual 7.1 surround mode" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="7.1.4" Margin="3"
-                                                 IsChecked="{Binding IsVirtual714Mode, Mode=OneWay}" Command="{Binding SelectVirtual714Command}"
-                                                 IsEnabled="{Binding SpatialEnabled}" AutomationProperties.Name="Virtual 7.1.4 overhead height mode" />
-                                </UniformGrid>
-
-                                <Grid Margin="0,8,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="58" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="48" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Room" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                    <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="1"
-                                            SmallChange="0.05" LargeChange="0.15" Margin="6,0" VerticalAlignment="Center"
-                                            Value="{Binding RoomSize, Mode=TwoWay}" IsEnabled="{Binding SpatialEnabled}"
-                                            AutomationProperties.Name="Virtual room size"
-                                            ToolTip="Early-reflection room size for externalizing sound outside your head" />
-                                    <TextBlock Grid.Column="2" Text="{Binding RoomSizeText}" FontSize="11" Foreground="{StaticResource AccentBrush2}"
-                                               VerticalAlignment="Center" TextAlignment="Right" />
-                                </Grid>
-
-                                <TextBlock Text="{Binding SpatialSummaryText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
-                                           TextWrapping="Wrap" Margin="2,6,2,0" LineHeight="15" />
-
-                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
-
-                                <Grid Margin="0,18,0,0">
-                                    <TextBlock Text="WI-FI RELAY SERVER" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
-                                    <Border HorizontalAlignment="Right" Background="#12FFFFFF" CornerRadius="6" Padding="7,2">
-                                        <TextBlock Text="{Binding RelayClientsText}" FontSize="9.5" FontWeight="Bold"
-                                                   Foreground="{StaticResource AccentBrush}" />
-                                    </Border>
-                                </Grid>
-
-                                <UniformGrid Columns="2" Margin="-3,10,-3,0">
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="RelayMode" Content="Create server" Margin="3"
-                                                 IsChecked="{Binding IsRelayHostMode, Mode=OneWay}" Command="{Binding SetRelayHostModeCommand}"
-                                                 AutomationProperties.Name="Create a relay server mode" />
-                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="RelayMode" Content="Connect to server" Margin="3"
-                                                 IsChecked="{Binding IsRelayClientMode, Mode=OneWay}" Command="{Binding SetRelayClientModeCommand}"
-                                                 AutomationProperties.Name="Connect to a relay server mode" />
-                                </UniformGrid>
-
-                                <StackPanel Visibility="{Binding IsRelayHostMode, Converter={StaticResource BoolToVis}}">
-                                    <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource FaintBrush}" LineHeight="15" Margin="0,8,0,0"
-                                               Text="Direct Bluetooth (up to 4) needs no password. Wi-Fi guests (even without this app) must enter the password at the link to hear &amp; tune audio." />
-
-                                    <Grid Margin="0,10,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="72" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Text="Port" FontSize="10.5" Foreground="{StaticResource DimBrush}" Margin="2,0,0,3" />
-                                        <TextBlock Grid.Column="1" Text="Your password (4–64 chars)" FontSize="10.5" Foreground="{StaticResource DimBrush}" Margin="2,0,0,3" />
                                     </Grid>
+                                </RadioButton>
 
+                                <RadioButton Style="{StaticResource NavTab}" GroupName="MainNav"
+                                             IsChecked="{Binding IsTelemetryPage, Mode=OneWay}"
+                                             Command="{Binding ShowTelemetryPageCommand}"
+                                             AutomationProperties.Name="System and Telemetry page">
                                     <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="72" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBox Style="{StaticResource FieldInput}" Text="{Binding RelayPort, UpdateSourceTrigger=PropertyChanged}"
-                                                 IsEnabled="{Binding RelayCanEdit}" Margin="0,0,6,0"
-                                                 AutomationProperties.Name="Relay server TCP port"
-                                                 ToolTip="HTTP and WebSocket port (default 48200)" />
-                                        <Grid Grid.Column="1" Margin="0,0,4,0">
-                                            <TextBox x:Name="HostPasswordTextBox" Style="{StaticResource FieldInput}"
-                                                     Text="{Binding RelayPin, UpdateSourceTrigger=PropertyChanged}"
-                                                     MaxLength="64" IsEnabled="{Binding RelayCanEdit}"
-                                                     AutomationProperties.Name="Required relay server password"
-                                                     ToolTip="Create your own password (4–64 characters) or click New to generate one" />
-                                            <PasswordBox x:Name="HostPasswordBox" Style="{StaticResource PasswordFieldInput}"
-                                                         MaxLength="64" IsEnabled="{Binding RelayCanEdit}" Visibility="Collapsed"
-                                                         PasswordChanged="OnHostPasswordChanged"
-                                                         AutomationProperties.Name="Required relay server password (masked)"
-                                                         ToolTip="Create your own password (4–64 characters) or click New to generate one" />
-                                        </Grid>
-                                        <ToggleButton x:Name="HostShowPasswordToggle" Grid.Column="2" Style="{StaticResource ChipToggle}"
-                                                      Content="Hide" IsChecked="True" Margin="0,0,4,0" VerticalAlignment="Center"
-                                                      Click="OnToggleHostPasswordClick"
-                                                      AutomationProperties.Name="Show or hide host relay password"
-                                                      ToolTip="Hide password when sharing your screen" />
-                                        <Button Grid.Column="3" Style="{StaticResource GhostButton}" Content="New"
-                                                Command="{Binding GenerateRelayPasswordCommand}" Padding="8,5"
-                                                AutomationProperties.Name="Generate new relay server password"
-                                                ToolTip="Generate a fresh random password" />
-                                    </Grid>
-
-                                    <TextBlock Text="{Binding RelayPasswordHintText}" FontSize="10.5"
-                                               Foreground="{Binding RelayPasswordHintBrush}"
-                                               Margin="2,4,2,0" TextWrapping="Wrap" />
-
-                                    <Grid Margin="0,8,0,0">
-                                        <Button Style="{StaticResource SmallButton}" Content="{Binding RelayButtonLabel}"
-                                                Command="{Binding ToggleRelayServerCommand}" HorizontalAlignment="Left"
-                                                AutomationProperties.Name="Start or stop Wi-Fi relay server" />
-                                        <Button Style="{StaticResource GhostButton}" Content="Copy URL"
-                                                Command="{Binding CopyRelayUrlCommand}" HorizontalAlignment="Right"
-                                                AutomationProperties.Name="Copy relay server URL" />
-                                    </Grid>
-
-                                    <TextBlock Text="{Binding RelayUrl}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush2}"
-                                               Margin="2,6,2,0" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding RelayStatusText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
-                                               Margin="2,2,2,0" TextWrapping="Wrap" />
-                                </StackPanel>
-
-                                <StackPanel Visibility="{Binding IsRelayClientMode, Converter={StaticResource BoolToVis}}">
-                                    <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource FaintBrush}" LineHeight="15" Margin="0,8,0,0"
-                                               Text="Join another PC's SoundShare server using its IP/URL and password, then play here or fan out to up to 4 local Bluetooth devices." />
-
-                                    <Grid Margin="0,10,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="72" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBox Style="{StaticResource FieldInput}" Text="{Binding ClientHost, UpdateSourceTrigger=PropertyChanged}"
-                                                 IsEnabled="{Binding ClientCanEdit}" Margin="0,0,6,0"
-                                                 AutomationProperties.Name="Host server IP or URL"
-                                                 ToolTip="Host IP or link (e.g. 192.168.1.42 or http://192.168.1.42:48200)" />
-                                        <TextBox Grid.Column="1" Style="{StaticResource FieldInput}" Text="{Binding ClientPort, UpdateSourceTrigger=PropertyChanged}"
-                                                 IsEnabled="{Binding ClientCanEdit}"
-                                                 AutomationProperties.Name="Host server port"
-                                                 ToolTip="Host relay port (default 48200)" />
-                                    </Grid>
-
-                                    <Grid Margin="0,6,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <PasswordBox x:Name="ClientPasswordBox" Style="{StaticResource PasswordFieldInput}"
-                                                     MaxLength="64" IsEnabled="{Binding ClientCanEdit}"
-                                                     PasswordChanged="OnClientPasswordChanged"
-                                                     AutomationProperties.Name="Host server password"
-                                                     ToolTip="Enter the password displayed on the host PC" />
-                                        <TextBox x:Name="ClientPasswordTextBox" Style="{StaticResource FieldInput}"
-                                                 Text="{Binding ClientPassword, UpdateSourceTrigger=PropertyChanged}"
-                                                 MaxLength="64" IsEnabled="{Binding ClientCanEdit}" Visibility="Collapsed"
-                                                 AutomationProperties.Name="Host server password (visible)"
-                                                 ToolTip="Enter the password displayed on the host PC" />
-                                        <ToggleButton x:Name="ClientShowPasswordToggle" Grid.Column="1" Style="{StaticResource ChipToggle}"
-                                                      Content="Show" IsChecked="False" Margin="6,0,0,0" VerticalAlignment="Center"
-                                                      Click="OnToggleClientPasswordClick"
-                                                      AutomationProperties.Name="Show or hide client password"
-                                                      ToolTip="Show or hide the password" />
-                                    </Grid>
-
-                                    <Grid Margin="0,8,0,0">
-                                        <TextBlock Text="Play to all local BT (max 4)" FontSize="11.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                                        <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding ClientFanOutBluetooth, Mode=TwoWay}"
-                                                      IsEnabled="{Binding ClientCanEdit}" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                      AutomationProperties.Name="Fan out received stream to local Bluetooth devices" />
-                                    </Grid>
-
-                                    <Button Style="{StaticResource SmallButton}" Content="{Binding ClientButtonLabel}"
-                                            Command="{Binding ToggleRelayClientCommand}" HorizontalAlignment="Left" Margin="0,10,0,0"
-                                            AutomationProperties.Name="Connect or disconnect from relay server" />
-
-                                    <TextBlock Text="{Binding ClientStatusText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
-                                               ToolTip="Relay delay is estimated from host capture to the playback queue. Windows and the audio device can add further delay."
-                                               Margin="2,6,2,0" TextWrapping="Wrap" />
-                                </StackPanel>
-
-                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
-
-                                <TextBlock Text="WIRELESS NODE (UDP)" Style="{StaticResource Eyebrow}" Margin="0,18,0,0" />
-
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="72" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Style="{StaticResource FieldInput}" Text="{Binding NetworkHost, UpdateSourceTrigger=PropertyChanged}"
-                                             IsEnabled="{Binding NetworkCanEdit}" Margin="0,0,6,0"
-                                             AutomationProperties.Name="Wireless receiver IP or host"
-                                             ToolTip="Target IP or hostname for UDP PCM16 audio streaming (SSAR v1)" />
-                                    <TextBox Grid.Column="1" Style="{StaticResource FieldInput}" Text="{Binding NetworkPort, UpdateSourceTrigger=PropertyChanged}"
-                                             IsEnabled="{Binding NetworkCanEdit}"
-                                             AutomationProperties.Name="Wireless receiver UDP port"
-                                             ToolTip="UDP port (default 48100)" />
-                                </Grid>
-
-                                <Grid Margin="0,8,0,0">
-                                    <Button Style="{StaticResource SmallButton}" Content="{Binding NetworkButtonLabel}"
-                                            Command="{Binding ToggleNetworkStreamCommand}" HorizontalAlignment="Left"
-                                            AutomationProperties.Name="Start or stop UDP wireless audio stream" />
-                                    <TextBlock Text="{Binding NetworkStatusText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
-                                               HorizontalAlignment="Right" VerticalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis" MaxWidth="185" />
-                                </Grid>
-
-                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,0" />
-
-                                <TextBlock Text="TELEMETRY" Style="{StaticResource Eyebrow}" Margin="0,18,0,0" />
-
-                                <UniformGrid Columns="2" Margin="-6,8,-6,0">
-                                    <Border Background="#0AFFFFFF" CornerRadius="12" Padding="12,10" Margin="6">
-                                        <StackPanel>
-                                            <TextBlock Text="Enabled outputs" FontSize="11" Foreground="{StaticResource FaintBrush}" />
-                                            <TextBlock Text="{Binding ActiveOutputsText}" FontSize="19" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="◔" FontSize="13" Width="20" TextAlignment="Center" Foreground="{StaticResource DimBrush}" Margin="0,0,7,0" />
+                                            <TextBlock Text="System" VerticalAlignment="Center" />
                                         </StackPanel>
-                                    </Border>
-                                    <Border Background="#0AFFFFFF" CornerRadius="12" Padding="12,10" Margin="6">
-                                        <StackPanel>
-                                            <TextBlock Text="Avg buffer" FontSize="11" Foreground="{StaticResource FaintBrush}" />
-                                            <TextBlock Text="{Binding BufferText}" FontSize="19" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Background="#0AFFFFFF" CornerRadius="12" Padding="12,10" Margin="6,6,6,0">
-                                        <StackPanel>
-                                            <TextBlock Text="Clock trim" FontSize="11" Foreground="{StaticResource FaintBrush}" />
-                                            <TextBlock Text="{Binding DriftText}" FontSize="19" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Background="#0AFFFFFF" CornerRadius="12" Padding="12,10" Margin="6,6,6,0">
-                                        <StackPanel>
-                                            <TextBlock Text="Underruns" FontSize="11" Foreground="{StaticResource FaintBrush}" />
-                                            <TextBlock Text="{Binding UnderrunsText}" FontSize="19" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                    </Border>
-                                </UniformGrid>
+                                        <Border Background="#14FFFFFF" CornerRadius="6" Padding="6,1.5" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SystemNavBadgeText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding SystemNavBadgeBrush}" />
+                                        </Border>
+                                    </Grid>
+                                </RadioButton>
 
-                                <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource FaintBrush}" LineHeight="15" Margin="0,16,0,4"
-                                           Text="Tip: delay the faster output until it lines up with the slowest one." />
-                            </StackPanel>
-                        </ScrollViewer>
-                    </Border>
+                                <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="6,12,6,12" />
 
-                    <Grid Grid.Column="1" Margin="26,18,20,16">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
+                                <TextBlock Text="TOOLS" Style="{StaticResource Eyebrow}" FontSize="9.5" Margin="10,0,0,6" />
 
-                        <Grid Grid.Row="0" Margin="0,0,4,14">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="Outputs" Style="{StaticResource Heading}" />
-                                <Border Background="#14FFFFFF" CornerRadius="8" Padding="9,2" Margin="10,3,0,0" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding DeviceCountText}" FontSize="11.5" Foreground="{StaticResource DimBrush}" />
-                                </Border>
-                                <Border Background="#14FFFFFF" CornerRadius="8" Padding="8,2" Margin="6,3,0,0" VerticalAlignment="Center"
-                                        ToolTip="Direct Bluetooth outputs armed on this PC (max 4 per PC; use Relay Server for more)">
-                                    <TextBlock Text="{Binding BluetoothBadgeText}" FontSize="11" FontWeight="SemiBold"
-                                               Foreground="{Binding BluetoothBadgeBrush}" />
-                                </Border>
-                                <TextBlock Text="{Binding RoleSummaryText}" FontSize="11.5" Foreground="{StaticResource FaintBrush}"
-                                           Margin="12,3,0,0" VerticalAlignment="Center" />
-                            </StackPanel>
+                                <Button Style="{StaticResource NavActionButton}" Command="{Binding OpenRoomMapCommand}"
+                                        ToolTip="Open 3D Room Calibration &amp; Auto-Sync Map"
+                                        AutomationProperties.Name="Open 3D Room Calibration Map">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="◎" FontSize="13" Width="20" TextAlignment="Center" Foreground="{StaticResource AccentBrush}" Margin="0,0,7,0" />
+                                        <TextBlock Text="3D Room Map" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
 
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                <Button Style="{StaticResource GhostButton}" Command="{Binding OpenSpatialStudioCommand}" Margin="0,0,6,0"
-                                        ToolTip="Open the 3D Audio Object Studio (Open ADM panner &amp; audition sandbox)"
+                                <Button Style="{StaticResource NavActionButton}" Command="{Binding OpenSpatialStudioCommand}"
+                                        ToolTip="Open 3D Spatial Object Studio (Open ADM sandbox)"
                                         AutomationProperties.Name="Open 3D Spatial Object Studio">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="◈" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{StaticResource AccentBrush2}" />
-                                        <TextBlock Text="3D Studio" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-
-                                <ToggleButton Style="{StaticResource ChipToggle}" Content="Click sync" Margin="0,0,10,0" VerticalAlignment="Center"
-                                              IsChecked="{Binding ClickSync, Mode=TwoWay}" IsEnabled="{Binding CanClickSync}"
-                                              ToolTip="Replace the audio with a 2 Hz click on every output so you can align them by ear" />
-
-                                <Button Style="{StaticResource GhostButton}" Command="{Binding AutoTuneCommand}"
-                                        ToolTip="Play a test sweep through each output and set delays automatically">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="≈" FontSize="15" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                        <TextBlock Text="Auto-tune" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-
-                                <Button x:Name="RefreshButton" Style="{StaticResource GhostButton}" Margin="6,0,0,0"
-                                        Command="{Binding RefreshCommand}" ToolTip="Rescan audio devices">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="↻" FontSize="15" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                        <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                                        <TextBlock Text="✦" FontSize="12" Width="20" TextAlignment="Center" Foreground="{StaticResource AccentBrush2}" Margin="0,0,7,0" />
+                                        <TextBlock Text="3D Object Studio" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
-                        </Grid>
 
-                        <Grid Grid.Row="1">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
-                                <ItemsControl ItemsSource="{Binding Devices}" ItemTemplate="{StaticResource DeviceCardTemplate}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <WrapPanel Orientation="Horizontal" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                </ItemsControl>
-                            </ScrollViewer>
+                            <!-- Docked Transport Control (Accessible from every page) -->
+                            <Border Grid.Row="2" Background="#0DFFFFFF" BorderBrush="{StaticResource StrokeBrush}"
+                                    BorderThickness="1" CornerRadius="14" Padding="11">
+                                <StackPanel>
+                                    <Grid>
+                                        <TextBlock Text="CAPTURE" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource FaintBrush}" />
+                                        <TextBlock Text="{Binding SourceSpecText}" FontSize="9.5" Foreground="{StaticResource DimBrush}"
+                                                   HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" MaxWidth="112" />
+                                    </Grid>
 
-                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
-                                        Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVis}}">
-                                <controls:KindIcon Kind="Speakers" Width="48" Height="48" Accent="#3B4A60" HorizontalAlignment="Center" />
-                                <TextBlock Text="No other playback devices" FontSize="14" FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextBrush}" HorizontalAlignment="Center" Margin="0,14,0,0" />
-                                <TextBlock Text="Connect headphones, a speaker, or a virtual cable, then hit Refresh."
-                                           FontSize="12" Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Center" Margin="0,6,0,0" />
-                            </StackPanel>
+                                    <controls:LevelMeter Height="5" Margin="0,7,0,10" Value="{Binding CaptureLevel}" IsActive="True" />
+
+                                    <Button Command="{Binding StartStopCommand}" Height="40" ToolTip="Start or stop audio sharing">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                        <Setter Property="Background" Value="{StaticResource DangerGradient}" />
+                                                        <Setter Property="Foreground" Value="White" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding StartGlyph}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <TextBlock Text="{Binding StartLabel}" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <TextBlock Text="{Binding FeedbackText}" Foreground="{Binding FeedbackBrush}"
+                                               FontSize="10" TextWrapping="Wrap" Margin="1,8,1,0" LineHeight="13.5" MaxHeight="42" />
+                                </StackPanel>
+                            </Border>
                         </Grid>
-                    </Grid>
+                    </Border>
+
+                    <!-- Right Content Host (Dedicated Pages) -->
+                    <Border Grid.Column="1" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="0,1,0,0">
+                        <Grid>
+                            <!-- ==================== PAGE 1: OUTPUTS ==================== -->
+                            <Grid Margin="22,16,18,14" Visibility="{Binding IsOutputsPage, Converter={StaticResource BoolToVis}}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <!-- Header -->
+                                <Grid Grid.Row="0" Margin="0,0,4,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Outputs" Style="{StaticResource Heading}" />
+                                            <Border Background="#14FFFFFF" CornerRadius="7" Padding="8,2" Margin="9,2,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DeviceCountText}" FontSize="11" Foreground="{StaticResource DimBrush}" />
+                                            </Border>
+                                            <Border Background="#14FFFFFF" CornerRadius="7" Padding="8,2" Margin="6,2,0,0" VerticalAlignment="Center"
+                                                    ToolTip="Direct Bluetooth outputs armed on this PC (max 4 per PC; use Wi-Fi Relay for more)">
+                                                <TextBlock Text="{Binding BluetoothBadgeText}" FontSize="10.5" FontWeight="SemiBold"
+                                                           Foreground="{Binding BluetoothBadgeBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding RoleSummaryText}" FontSize="11.5" Foreground="{StaticResource FaintBrush}"
+                                                   Margin="1,2,0,0" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ToggleButton Style="{StaticResource ChipToggle}" Content="Click sync" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                      IsChecked="{Binding ClickSync, Mode=TwoWay}" IsEnabled="{Binding CanClickSync}"
+                                                      ToolTip="Replace audio with a 2 Hz click on every output to align by ear" />
+                                        <Button Style="{StaticResource GhostButton}" Command="{Binding AutoTuneCommand}" Margin="0,0,4,0"
+                                                ToolTip="Measure local output delays with your mic">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="≈" FontSize="14" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                                <TextBlock Text="Auto-tune" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="RefreshButton" Style="{StaticResource GhostButton}"
+                                                Command="{Binding RefreshCommand}" ToolTip="Rescan audio devices">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="↻" FontSize="14" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                                <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- Compact Source Picker Bar -->
+                                <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,4,12">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock Text="SOURCE" Style="{StaticResource Eyebrow}" FontSize="10"
+                                                   VerticalAlignment="Center" Margin="0,0,12,0" />
+
+                                        <ComboBox Grid.Column="1" Style="{StaticResource PickerCombo}" Height="38"
+                                                  ItemsSource="{Binding Sources}"
+                                                  SelectedItem="{Binding SelectedSource, Mode=TwoWay}"
+                                                  ItemTemplate="{StaticResource SourceItemTemplate}"
+                                                  AutomationProperties.Name="Capture source device" />
+
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="Follow default" FontSize="11" Foreground="{StaticResource DimBrush}"
+                                                       VerticalAlignment="Center" Margin="0,0,7,0" />
+                                            <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding FollowDefault, Mode=TwoWay}"
+                                                          AutomationProperties.Name="Follow Windows default output"
+                                                          ToolTip="Automatically capture whatever Windows is playing to" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="Silence source" FontSize="11" Foreground="{StaticResource DimBrush}"
+                                                       VerticalAlignment="Center" Margin="0,0,7,0" />
+                                            <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding MuteSource, Mode=TwoWay}"
+                                                          AutomationProperties.Name="Silence source while sharing"
+                                                          ToolTip="Mute the source speaker so you only hear the outputs below" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Inline Error Banner (only when needed) -->
+                                <Border Grid.Row="2" Background="#24F43F5E" BorderBrush="#55FB7185" BorderThickness="1"
+                                        CornerRadius="10" Padding="12,7" Margin="0,0,4,10"
+                                        Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="{Binding ErrorText}" FontSize="11.5" Foreground="#FECDD3" TextWrapping="Wrap" />
+                                </Border>
+
+                                <!-- Device Cards Grid -->
+                                <Grid Grid.Row="3">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl ItemsSource="{Binding Devices}" ItemTemplate="{StaticResource DeviceCardTemplate}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <WrapPanel Orientation="Horizontal" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVis}}">
+                                        <controls:KindIcon Kind="Speakers" Width="44" Height="44" Accent="#3B4A60" HorizontalAlignment="Center" />
+                                        <TextBlock Text="No other playback devices" FontSize="14" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextBrush}" HorizontalAlignment="Center" Margin="0,12,0,0" />
+                                        <TextBlock Text="Connect headphones, a speaker, or a virtual cable, then hit Refresh."
+                                                   FontSize="12" Foreground="{StaticResource FaintBrush}" HorizontalAlignment="Center" Margin="0,5,0,0" />
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+
+                            <!-- ==================== PAGE 2: SOUND & 3D ==================== -->
+                            <Grid Margin="22,16,22,16" Visibility="{Binding IsSoundPage, Converter={StaticResource BoolToVis}}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0" Margin="0,0,0,16">
+                                    <StackPanel>
+                                        <TextBlock Text="Sound &amp; 3D" Style="{StaticResource Heading}" />
+                                        <TextBlock Text="Real-time EQ, stereo width, night dynamics, and binaural headphone virtualization."
+                                                   FontSize="11.5" Foreground="{StaticResource FaintBrush}" Margin="1,3,0,0" />
+                                    </StackPanel>
+                                    <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            Command="{Binding OpenSpatialStudioCommand}"
+                                            ToolTip="Open the interactive 3D Audio Object Studio">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="✦" FontSize="12" Foreground="{StaticResource AccentBrush2}" Margin="0,0,6,0" />
+                                            <TextBlock Text="Open 3D Studio" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+
+                                <Grid Grid.Row="1">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Left Card: Spatial & EQ -->
+                                    <Border Grid.Column="0" Style="{StaticResource Card}" Padding="20" VerticalAlignment="Top">
+                                        <StackPanel>
+                                            <Grid>
+                                                <TextBlock Text="SPATIAL &amp; EQ" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <Border Background="#14FFFFFF" CornerRadius="6" Padding="7,2" Margin="0,0,10,0">
+                                                        <TextBlock Text="{Binding ProfileBadgeText}" FontSize="9.5" FontWeight="Bold"
+                                                                   Foreground="{StaticResource AccentBrush}" />
+                                                    </Border>
+                                                    <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding DspEnabled, Mode=TwoWay}"
+                                                                  AutomationProperties.Name="Enable spatial and EQ processing" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <UniformGrid Columns="3" Margin="-3,16,-3,0">
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Flat" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsFlatProfile, Mode=OneWay}" Command="{Binding SelectFlatCommand}"
+                                                             IsEnabled="{Binding DspEnabled}" />
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Music" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsMusicProfile, Mode=OneWay}" Command="{Binding SelectMusicCommand}"
+                                                             IsEnabled="{Binding DspEnabled}" />
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Movie" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsMovieProfile, Mode=OneWay}" Command="{Binding SelectMovieCommand}"
+                                                             IsEnabled="{Binding DspEnabled}" />
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Game" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsGameProfile, Mode=OneWay}" Command="{Binding SelectGameCommand}"
+                                                             IsEnabled="{Binding DspEnabled}" />
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="AudioProfiles" Content="Night" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsVoiceNightProfile, Mode=OneWay}" Command="{Binding SelectVoiceNightCommand}"
+                                                             IsEnabled="{Binding DspEnabled}" />
+                                                <Border Background="#0AFFFFFF" CornerRadius="9" Padding="8,5" Margin="3" Height="32">
+                                                    <TextBlock Text="Custom" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{StaticResource FaintBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsCustomProfile}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+                                            </UniformGrid>
+
+                                            <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,14" />
+
+                                            <Grid Margin="0,4,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="68" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="52" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="Bass" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                                <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="-12" Maximum="12"
+                                                        SmallChange="0.5" LargeChange="2" Margin="6,0" VerticalAlignment="Center"
+                                                        Value="{Binding BassDb, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}" />
+                                                <TextBlock Grid.Column="2" Text="{Binding BassText}" FontSize="11.5" Foreground="{StaticResource DimBrush}"
+                                                           VerticalAlignment="Center" TextAlignment="Right" />
+                                            </Grid>
+
+                                            <Grid Margin="0,12,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="68" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="52" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="Dialogue" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                                <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="-6" Maximum="12"
+                                                        SmallChange="0.5" LargeChange="2" Margin="6,0" VerticalAlignment="Center"
+                                                        Value="{Binding DialogueDb, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}" />
+                                                <TextBlock Grid.Column="2" Text="{Binding DialogueText}" FontSize="11.5" Foreground="{StaticResource DimBrush}"
+                                                           VerticalAlignment="Center" TextAlignment="Right" />
+                                            </Grid>
+
+                                            <Grid Margin="0,12,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="68" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="52" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="Treble" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                                <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="-12" Maximum="12"
+                                                        SmallChange="0.5" LargeChange="2" Margin="6,0" VerticalAlignment="Center"
+                                                        Value="{Binding TrebleDb, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}" />
+                                                <TextBlock Grid.Column="2" Text="{Binding TrebleText}" FontSize="11.5" Foreground="{StaticResource DimBrush}"
+                                                           VerticalAlignment="Center" TextAlignment="Right" />
+                                            </Grid>
+
+                                            <Grid Margin="0,12,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="68" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="52" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="Width" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                                <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="2"
+                                                        SmallChange="0.05" LargeChange="0.2" Margin="6,0" VerticalAlignment="Center"
+                                                        Value="{Binding StereoWidth, Mode=TwoWay}" IsEnabled="{Binding DspEnabled}" />
+                                                <TextBlock Grid.Column="2" Text="{Binding StereoWidthText}" FontSize="11.5" Foreground="{StaticResource AccentBrush}"
+                                                           VerticalAlignment="Center" TextAlignment="Right" />
+                                            </Grid>
+
+                                            <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,18,0,14" />
+
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="Night mode (dynamics)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" />
+                                                    <TextBlock Text="Softly limits loud peaks and lifts quiet dialogue." FontSize="11" Foreground="{StaticResource FaintBrush}" Margin="0,2,0,0" />
+                                                </StackPanel>
+                                                <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding NightMode, Mode=TwoWay}"
+                                                              IsEnabled="{Binding DspEnabled}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Right Card: 3D Headphone Stage -->
+                                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="20" VerticalAlignment="Top">
+                                        <StackPanel>
+                                            <Grid>
+                                                <TextBlock Text="3D HEADPHONE STAGE" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <Border Background="#14FFFFFF" CornerRadius="6" Padding="7,2" Margin="0,0,10,0">
+                                                        <TextBlock Text="{Binding SpatialBadgeText}" FontSize="9.5" FontWeight="Bold"
+                                                                   Foreground="{StaticResource AccentBrush2}" />
+                                                    </Border>
+                                                    <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding SpatialEnabled, Mode=TwoWay}"
+                                                                  AutomationProperties.Name="Enable 3D headphone binaural spatializer" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <Border Background="#0AFFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1"
+                                                    CornerRadius="14" Margin="0,14,0,0" Padding="10">
+                                                <controls:SpatialStageView Height="200" Mode="{Binding SelectedSpatialMode}"
+                                                                           IsSpatialEnabled="{Binding SpatialEnabled}"
+                                                                           RoomSize="{Binding RoomSize}"
+                                                                           AutomationProperties.Name="Virtual 3D speaker layout radar" />
+                                            </Border>
+
+                                            <UniformGrid Columns="4" Margin="-3,14,-3,0">
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="2.0" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsStereoRoomMode, Mode=OneWay}" Command="{Binding SelectStereoRoomCommand}"
+                                                             IsEnabled="{Binding SpatialEnabled}" />
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="5.1" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsVirtual51Mode, Mode=OneWay}" Command="{Binding SelectVirtual51Command}"
+                                                             IsEnabled="{Binding SpatialEnabled}" />
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="7.1" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsVirtual71Mode, Mode=OneWay}" Command="{Binding SelectVirtual71Command}"
+                                                             IsEnabled="{Binding SpatialEnabled}" />
+                                                <RadioButton Style="{StaticResource ProfileChip}" GroupName="SpatialModes" Content="7.1.4" Margin="3" Height="32"
+                                                             IsChecked="{Binding IsVirtual714Mode, Mode=OneWay}" Command="{Binding SelectVirtual714Command}"
+                                                             IsEnabled="{Binding SpatialEnabled}" />
+                                            </UniformGrid>
+
+                                            <Grid Margin="0,14,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="52" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="48" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="Room" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                                <Slider Grid.Column="1" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="1"
+                                                        SmallChange="0.05" LargeChange="0.15" Margin="6,0" VerticalAlignment="Center"
+                                                        Value="{Binding RoomSize, Mode=TwoWay}" IsEnabled="{Binding SpatialEnabled}" />
+                                                <TextBlock Grid.Column="2" Text="{Binding RoomSizeText}" FontSize="11.5" Foreground="{StaticResource AccentBrush2}"
+                                                           VerticalAlignment="Center" TextAlignment="Right" />
+                                            </Grid>
+
+                                            <TextBlock Text="{Binding SpatialSummaryText}" FontSize="11" Foreground="{StaticResource FaintBrush}"
+                                                       TextWrapping="Wrap" Margin="2,10,2,0" LineHeight="15" />
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Grid>
+
+                            <!-- ==================== PAGE 3: WI-FI & CONNECTED CLIENTS ==================== -->
+                            <Grid Margin="22,16,22,16" Visibility="{Binding IsNetworkPage, Converter={StaticResource BoolToVis}}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Wi-Fi &amp; Clients" Style="{StaticResource Heading}" />
+                                            <Border Background="#14FFFFFF" CornerRadius="7" Padding="8,2" Margin="10,2,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding ServerStatusBadgeText}" FontSize="10" FontWeight="Bold"
+                                                           Foreground="{Binding ServerStatusBadgeBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Text="Host a password-protected relay for phones &amp; extra speakers, or join another PC."
+                                                   FontSize="11.5" Foreground="{StaticResource FaintBrush}" Margin="1,2,0,0" />
+                                    </StackPanel>
+
+                                    <Button Style="{StaticResource SmallButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            Command="{Binding OpenRoomMapCommand}"
+                                            ToolTip="Open the interactive 3D Room Calibration Map">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="◎" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="3D Room Map" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+
+                                <Grid Grid.Row="1">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="332" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Left Stack: Relay Server + UDP Node -->
+                                    <StackPanel Grid.Column="0">
+                                        <Border Style="{StaticResource Card}" Padding="16">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <TextBlock Text="WI-FI RELAY SERVER" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                                                    <Border HorizontalAlignment="Right" Background="#12FFFFFF" CornerRadius="6" Padding="7,2">
+                                                        <TextBlock Text="{Binding RelayClientsText}" FontSize="9.5" FontWeight="Bold"
+                                                                   Foreground="{StaticResource AccentBrush}" />
+                                                    </Border>
+                                                </Grid>
+
+                                                <UniformGrid Columns="2" Margin="-3,12,-3,0">
+                                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="RelayMode" Content="Create server" Margin="3"
+                                                                 IsChecked="{Binding IsRelayHostMode, Mode=OneWay}" Command="{Binding SetRelayHostModeCommand}" />
+                                                    <RadioButton Style="{StaticResource ProfileChip}" GroupName="RelayMode" Content="Connect to server" Margin="3"
+                                                                 IsChecked="{Binding IsRelayClientMode, Mode=OneWay}" Command="{Binding SetRelayClientModeCommand}" />
+                                                </UniformGrid>
+
+                                                <!-- Host Mode -->
+                                                <StackPanel Visibility="{Binding IsRelayHostMode, Converter={StaticResource BoolToVis}}" Margin="0,10,0,0">
+                                                    <TextBlock TextWrapping="Wrap" FontSize="10.5" Foreground="{StaticResource FaintBrush}" LineHeight="14.5"
+                                                               Text="Direct Bluetooth (up to 4) needs no password. Wi-Fi guests open the link below and enter this password." />
+
+                                                    <Grid Margin="0,10,0,3">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="78" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="Port" FontSize="10.5" Foreground="{StaticResource DimBrush}" Margin="2,0,0,0" />
+                                                        <TextBlock Grid.Column="1" Text="Password (4–64 chars)" FontSize="10.5" Foreground="{StaticResource DimBrush}" Margin="2,0,0,0" />
+                                                    </Grid>
+
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="78" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBox Style="{StaticResource FieldInput}" Text="{Binding RelayPort, UpdateSourceTrigger=PropertyChanged}"
+                                                                 IsEnabled="{Binding RelayCanEdit}" Margin="0,0,6,0"
+                                                                 AutomationProperties.Name="Relay server TCP port" />
+                                                        <Grid Grid.Column="1" Margin="0,0,4,0">
+                                                            <TextBox x:Name="HostPasswordTextBox" Style="{StaticResource FieldInput}"
+                                                                     Text="{Binding RelayPin, UpdateSourceTrigger=PropertyChanged}"
+                                                                     MaxLength="64" IsEnabled="{Binding RelayCanEdit}"
+                                                                     AutomationProperties.Name="Required relay server password" />
+                                                            <PasswordBox x:Name="HostPasswordBox" Style="{StaticResource PasswordFieldInput}"
+                                                                         MaxLength="64" IsEnabled="{Binding RelayCanEdit}" Visibility="Collapsed"
+                                                                         PasswordChanged="OnHostPasswordChanged"
+                                                                         AutomationProperties.Name="Required relay server password (masked)" />
+                                                        </Grid>
+                                                        <ToggleButton x:Name="HostShowPasswordToggle" Grid.Column="2" Style="{StaticResource NeutralChipToggle}"
+                                                                      Content="Hide" IsChecked="True" Margin="0,0,3,0" VerticalAlignment="Center"
+                                                                      Click="OnToggleHostPasswordClick" />
+                                                        <Button Grid.Column="3" Style="{StaticResource GhostButton}" Content="New"
+                                                                Command="{Binding GenerateRelayPasswordCommand}" Padding="7,5" />
+                                                    </Grid>
+
+                                                    <TextBlock Text="{Binding RelayPasswordHintText}" FontSize="10"
+                                                               Foreground="{Binding RelayPasswordHintBrush}" Margin="2,5,2,0" TextWrapping="Wrap" />
+
+                                                    <Grid Margin="0,12,0,0">
+                                                        <Button Style="{StaticResource SmallButton}" Content="{Binding RelayButtonLabel}"
+                                                                Command="{Binding ToggleRelayServerCommand}" HorizontalAlignment="Left" />
+                                                        <Button Style="{StaticResource GhostButton}" Content="Copy URL"
+                                                                Command="{Binding CopyRelayUrlCommand}" HorizontalAlignment="Right" />
+                                                    </Grid>
+
+                                                    <Border Background="#0AFFFFFF" CornerRadius="9" Padding="10,7" Margin="0,10,0,0"
+                                                            Visibility="{Binding RelayRunning, Converter={StaticResource BoolToVis}}">
+                                                        <TextBlock Text="{Binding RelayUrl}" FontSize="11.5" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource AccentBrush2}" TextTrimming="CharacterEllipsis" />
+                                                    </Border>
+
+                                                    <TextBlock Text="{Binding RelayStatusText}" FontSize="10.5" Foreground="{StaticResource FaintBrush}"
+                                                               Margin="2,7,2,0" TextWrapping="Wrap" />
+                                                </StackPanel>
+
+                                                <!-- Client Mode -->
+                                                <StackPanel Visibility="{Binding IsRelayClientMode, Converter={StaticResource BoolToVis}}" Margin="0,10,0,0">
+                                                    <TextBlock TextWrapping="Wrap" FontSize="10.5" Foreground="{StaticResource FaintBrush}" LineHeight="14.5"
+                                                               Text="Join another PC's SoundShare server and play locally or fan out to up to 4 Bluetooth devices." />
+
+                                                    <Grid Margin="0,10,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="78" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBox Style="{StaticResource FieldInput}" Text="{Binding ClientHost, UpdateSourceTrigger=PropertyChanged}"
+                                                                 IsEnabled="{Binding ClientCanEdit}" Margin="0,0,6,0"
+                                                                 ToolTip="Host IP or URL (e.g. 192.168.1.42)" />
+                                                        <TextBox Grid.Column="1" Style="{StaticResource FieldInput}" Text="{Binding ClientPort, UpdateSourceTrigger=PropertyChanged}"
+                                                                 IsEnabled="{Binding ClientCanEdit}" />
+                                                    </Grid>
+
+                                                    <Grid Margin="0,6,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <PasswordBox x:Name="ClientPasswordBox" Style="{StaticResource PasswordFieldInput}"
+                                                                     MaxLength="64" IsEnabled="{Binding ClientCanEdit}"
+                                                                     PasswordChanged="OnClientPasswordChanged" />
+                                                        <TextBox x:Name="ClientPasswordTextBox" Style="{StaticResource FieldInput}"
+                                                                 Text="{Binding ClientPassword, UpdateSourceTrigger=PropertyChanged}"
+                                                                 MaxLength="64" IsEnabled="{Binding ClientCanEdit}" Visibility="Collapsed" />
+                                                        <ToggleButton x:Name="ClientShowPasswordToggle" Grid.Column="1" Style="{StaticResource NeutralChipToggle}"
+                                                                      Content="Show" IsChecked="False" Margin="5,0,0,0" VerticalAlignment="Center"
+                                                                      Click="OnToggleClientPasswordClick" />
+                                                    </Grid>
+
+                                                    <Grid Margin="0,10,0,0">
+                                                        <TextBlock Text="Play to all local BT (max 4)" FontSize="11" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                                        <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding ClientFanOutBluetooth, Mode=TwoWay}"
+                                                                      IsEnabled="{Binding ClientCanEdit}" HorizontalAlignment="Right" />
+                                                    </Grid>
+
+                                                    <Button Style="{StaticResource SmallButton}" Content="{Binding ClientButtonLabel}"
+                                                            Command="{Binding ToggleRelayClientCommand}" HorizontalAlignment="Left" Margin="0,12,0,0" />
+
+                                                    <TextBlock Text="{Binding ClientStatusText}" FontSize="10.5" Foreground="{StaticResource FaintBrush}"
+                                                               Margin="2,7,2,0" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Compact UDP Wireless Node Card -->
+                                        <Border Style="{StaticResource Card}" Padding="16" Margin="0,12,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="WIRELESS NODE (UDP)" Style="{StaticResource Eyebrow}" />
+                                                <Grid Margin="0,10,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="78" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox Style="{StaticResource FieldInput}" Text="{Binding NetworkHost, UpdateSourceTrigger=PropertyChanged}"
+                                                             IsEnabled="{Binding NetworkCanEdit}" Margin="0,0,6,0"
+                                                             ToolTip="Target IP or hostname for UDP PCM16 streaming" />
+                                                    <TextBox Grid.Column="1" Style="{StaticResource FieldInput}" Text="{Binding NetworkPort, UpdateSourceTrigger=PropertyChanged}"
+                                                             IsEnabled="{Binding NetworkCanEdit}" />
+                                                </Grid>
+                                                <Grid Margin="0,10,0,0">
+                                                    <Button Style="{StaticResource SmallButton}" Content="{Binding NetworkButtonLabel}"
+                                                            Command="{Binding ToggleNetworkStreamCommand}" HorizontalAlignment="Left" />
+                                                    <TextBlock Text="{Binding NetworkStatusText}" FontSize="10.5" Foreground="{StaticResource FaintBrush}"
+                                                               HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis" MaxWidth="175" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+
+                                    <!-- Right Card: Live Connected Devices List -->
+                                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="16">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+
+                                            <Grid Grid.Row="0" Margin="0,0,0,12">
+                                                <StackPanel>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="CONNECTED DEVICES" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                                                        <Border Background="#185EEAD4" CornerRadius="6" Padding="7,1.5" Margin="8,0,0,0">
+                                                            <TextBlock Text="{Binding ConnectedClientsBadgeText}" FontSize="10" FontWeight="Bold"
+                                                                       Foreground="{StaticResource AccentBrush}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding ConnectedClientsSubtitle}" FontSize="11" Foreground="{StaticResource FaintBrush}"
+                                                               Margin="0,3,0,0" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                                          Visibility="{Binding HasConnectedClients, Converter={StaticResource BoolToVis}}">
+                                                <ItemsControl ItemsSource="{Binding ConnectedClients}"
+                                                              ItemTemplate="{StaticResource ConnectedClientTemplate}" />
+                                            </ScrollViewer>
+
+                                            <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20"
+                                                        Visibility="{Binding NoConnectedClients, Converter={StaticResource BoolToVis}}">
+                                                <Border Width="52" Height="52" CornerRadius="16" Background="#0EFFFFFF" HorizontalAlignment="Center">
+                                                    <TextBlock Text="⇄" FontSize="22" Foreground="#4A5D75"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                                <TextBlock Text="No Wi-Fi devices connected" FontSize="13.5" FontWeight="SemiBold"
+                                                           Foreground="{StaticResource TextBrush}" HorizontalAlignment="Center" Margin="0,12,0,0" />
+                                                <TextBlock Text="1. Click Start Relay Server on the left.&#x0a;2. Open the shown link on any phone, tablet, or PC and enter the password."
+                                                           FontSize="11" Foreground="{StaticResource FaintBrush}" TextAlignment="Center"
+                                                           LineHeight="17" Margin="0,6,0,0" TextWrapping="Wrap" MaxWidth="290" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </Grid>
+                            </Grid>
+
+                            <!-- ==================== PAGE 4: SYSTEM & TELEMETRY ==================== -->
+                            <Grid Margin="22,16,22,16" Visibility="{Binding IsTelemetryPage, Converter={StaticResource BoolToVis}}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <StackPanel Grid.Row="0" Margin="0,0,0,16">
+                                    <TextBlock Text="System &amp; Telemetry" Style="{StaticResource Heading}" />
+                                    <TextBlock Text="Real-time clock drift, buffer health, virtual driver setup, and capture preferences."
+                                               FontSize="11.5" Foreground="{StaticResource FaintBrush}" Margin="1,3,0,0" />
+                                </StackPanel>
+
+                                <!-- 4 KPI Tiles -->
+                                <UniformGrid Grid.Row="1" Columns="4" Margin="-6,0,-6,14">
+                                    <Border Style="{StaticResource Card}" Padding="16,14" Margin="6,0">
+                                        <StackPanel>
+                                            <TextBlock Text="ENABLED OUTPUTS" Style="{StaticResource Eyebrow}" FontSize="9.5" />
+                                            <TextBlock Text="{Binding ActiveOutputsText}" FontSize="24" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextBrush}" Margin="0,6,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource Card}" Padding="16,14" Margin="6,0">
+                                        <StackPanel>
+                                            <TextBlock Text="AVG BUFFER" Style="{StaticResource Eyebrow}" FontSize="9.5" />
+                                            <TextBlock Text="{Binding BufferText}" FontSize="24" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource AccentBrush}" Margin="0,6,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource Card}" Padding="16,14" Margin="6,0">
+                                        <StackPanel>
+                                            <TextBlock Text="CLOCK TRIM" Style="{StaticResource Eyebrow}" FontSize="9.5" />
+                                            <TextBlock Text="{Binding DriftText}" FontSize="24" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource AccentBrush2}" Margin="0,6,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource Card}" Padding="16,14" Margin="6,0">
+                                        <StackPanel>
+                                            <TextBlock Text="UNDERRUNS" Style="{StaticResource Eyebrow}" FontSize="9.5" />
+                                            <TextBlock Text="{Binding UnderrunsText}" FontSize="24" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextBrush}" Margin="0,6,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                </UniformGrid>
+
+                                <!-- Lower 2-Column Settings Cards -->
+                                <Grid Grid.Row="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border Grid.Column="0" Style="{StaticResource Card}" Padding="18" VerticalAlignment="Top">
+                                        <StackPanel>
+                                            <Grid>
+                                                <TextBlock Text="VIRTUAL OUTPUT" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                                                <Border HorizontalAlignment="Right" Background="#12FFFFFF" CornerRadius="6" Padding="7,2">
+                                                    <TextBlock Text="{Binding VirtualStatusText}" FontSize="9.5" FontWeight="Bold"
+                                                               Foreground="{Binding VirtualStatusBrush}" />
+                                                </Border>
+                                            </Grid>
+
+                                            <Grid Margin="0,14,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="40" Height="40" CornerRadius="12" Background="#12FFFFFF">
+                                                    <controls:KindIcon Kind="Virtual" Width="20" Height="20"
+                                                                       Accent="{Binding VirtualStatusBrush}"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding VirtualDeviceName}" FontSize="13" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding VirtualHint}" FontSize="11" Foreground="{StaticResource FaintBrush}"
+                                                               TextWrapping="Wrap" LineHeight="15" Margin="0,3,0,0" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <Button Style="{StaticResource SmallButton}" Content="{Binding VirtualActionLabel}"
+                                                    Command="{Binding VirtualActionCommand}" HorizontalAlignment="Left" Margin="0,16,0,0" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="18" VerticalAlignment="Top">
+                                        <StackPanel>
+                                            <TextBlock Text="CAPTURE &amp; SYNC" Style="{StaticResource Eyebrow}" />
+
+                                            <Grid Margin="0,14,0,0">
+                                                <StackPanel>
+                                                    <TextBlock Text="Follow Windows default" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" />
+                                                    <TextBlock Text="Track whichever device Windows plays to." FontSize="10.5" Foreground="{StaticResource FaintBrush}" Margin="0,2,0,0" />
+                                                </StackPanel>
+                                                <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding FollowDefault, Mode=TwoWay}"
+                                                              HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            </Grid>
+
+                                            <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,12,0,12" />
+
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="Silence source while sharing" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" />
+                                                    <TextBlock Text="Mute the source speaker so only outputs play." FontSize="10.5" Foreground="{StaticResource FaintBrush}" Margin="0,2,0,0" />
+                                                </StackPanel>
+                                                <ToggleButton Style="{StaticResource Switch}" IsChecked="{Binding MuteSource, Mode=TwoWay}"
+                                                              HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            </Grid>
+
+                                            <Border Height="1" Background="{StaticResource StrokeBrush}" Margin="0,12,0,12" />
+
+                                            <Grid>
+                                                <TextBlock Text="Direct Bluetooth limit" FontSize="12" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center" />
+                                                <Border Background="#14FFFFFF" CornerRadius="6" Padding="8,2" HorizontalAlignment="Right">
+                                                    <TextBlock Text="{Binding BluetoothBadgeText}" FontSize="11" FontWeight="Bold"
+                                                               Foreground="{Binding BluetoothBadgeBrush}" />
+                                                </Border>
+                                            </Grid>
+                                            <TextBlock TextWrapping="Wrap" FontSize="10.5" Foreground="{StaticResource FaintBrush}" LineHeight="15" Margin="0,8,0,0"
+                                                       Text="Tip: for more than 4 Bluetooth devices, start the Wi-Fi Relay Server and attach extra headphones to phones or another PC. Use 3D Room Map to auto-align delays." />
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Grid>
+                        </Grid>
+                    </Border>
                 </Grid>
             </Grid>
         </Grid>

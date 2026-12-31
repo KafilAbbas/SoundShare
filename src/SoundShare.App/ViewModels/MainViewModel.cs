@@ -14,6 +14,14 @@ using SoundShare.Engine.Spatial;
 
 namespace SoundShare.App.ViewModels;
 
+public enum AppPage
+{
+    Outputs,
+    Sound,
+    Network,
+    Telemetry
+}
+
 public sealed class MainViewModel : ObservableObject, IDisposable
 {
     private readonly FanOutEngine _engine = new();
@@ -46,6 +54,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _virtualActionCommand;
     private readonly RelayCommand _autoTuneCommand;
     private readonly RelayCommand _openSpatialStudioCommand;
+    private readonly RelayCommand _openRoomMapCommand;
     private readonly RelayCommand _selectFlatCommand;
     private readonly RelayCommand _selectMusicCommand;
     private readonly RelayCommand _selectMovieCommand;
@@ -62,7 +71,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _setRelayHostModeCommand;
     private readonly RelayCommand _setRelayClientModeCommand;
     private readonly RelayCommand _toggleRelayClientCommand;
+    private readonly RelayCommand _showOutputsPageCommand;
+    private readonly RelayCommand _showSoundPageCommand;
+    private readonly RelayCommand _showNetworkPageCommand;
+    private readonly RelayCommand _showTelemetryPageCommand;
 
+    private AppPage _selectedPage = AppPage.Outputs;
+    private long _totalUnderruns;
     private bool _dspEnabled = true;
     private AudioProfile _selectedProfile = AudioProfile.Flat;
     private double _bassDb;
@@ -103,6 +118,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _virtualActionCommand = new RelayCommand(HandleVirtualAction);
         _autoTuneCommand = new RelayCommand(OpenAutoTune);
         _openSpatialStudioCommand = new RelayCommand(OpenSpatialStudio);
+        _openRoomMapCommand = new RelayCommand(OpenRoomMap);
         _selectFlatCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Flat));
         _selectMusicCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Music));
         _selectMovieCommand = new RelayCommand(() => ApplyProfile(AudioProfile.Movie));
@@ -119,6 +135,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _setRelayHostModeCommand = new RelayCommand(() => IsRelayClientMode = false);
         _setRelayClientModeCommand = new RelayCommand(() => IsRelayClientMode = true);
         _toggleRelayClientCommand = new RelayCommand(ToggleRelayClient);
+        _showOutputsPageCommand = new RelayCommand(() => NavigateTo(AppPage.Outputs));
+        _showSoundPageCommand = new RelayCommand(() => NavigateTo(AppPage.Sound));
+        _showNetworkPageCommand = new RelayCommand(() => NavigateTo(AppPage.Network));
+        _showTelemetryPageCommand = new RelayCommand(() => NavigateTo(AppPage.Telemetry));
         _followDefault = _settings.FollowDefault;
         _muteSource = _settings.MuteSource;
         _engine.MuteSource = _muteSource;
@@ -155,6 +175,105 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<DeviceViewModel> Devices { get; } = new();
 
+    public ObservableCollection<ConnectedClientViewModel> ConnectedClients { get; } = new();
+
+    public RelayCommand ShowOutputsPageCommand => _showOutputsPageCommand;
+
+    public RelayCommand ShowSoundPageCommand => _showSoundPageCommand;
+
+    public RelayCommand ShowNetworkPageCommand => _showNetworkPageCommand;
+
+    public RelayCommand ShowTelemetryPageCommand => _showTelemetryPageCommand;
+
+    public AppPage SelectedPage
+    {
+        get => _selectedPage;
+        set
+        {
+            if (!Set(ref _selectedPage, value))
+            {
+                return;
+            }
+
+            Raise(nameof(IsOutputsPage));
+            Raise(nameof(IsSoundPage));
+            Raise(nameof(IsNetworkPage));
+            Raise(nameof(IsTelemetryPage));
+        }
+    }
+
+    public bool IsOutputsPage => _selectedPage == AppPage.Outputs;
+
+    public bool IsSoundPage => _selectedPage == AppPage.Sound;
+
+    public bool IsNetworkPage => _selectedPage == AppPage.Network;
+
+    public bool IsTelemetryPage => _selectedPage == AppPage.Telemetry;
+
+    public void NavigateTo(AppPage page) => SelectedPage = page;
+
+    public bool HasConnectedClients => ConnectedClients.Count > 0;
+
+    public bool NoConnectedClients => ConnectedClients.Count == 0;
+
+    public string ConnectedClientsBadgeText => ConnectedClients.Count.ToString();
+
+    public string ConnectedClientsSubtitle => !_relayRunning
+        ? "Start the Relay Server to accept Wi-Fi phones, tablets, or PCs."
+        : ConnectedClients.Count == 0
+            ? "Waiting for guests to open the link and enter the password."
+            : $"{ConnectedClients.Count} device{(ConnectedClients.Count == 1 ? "" : "s")} connected & synced.";
+
+    public string ServerStatusBadgeText => _relayRunning ? "LIVE" : _clientRunning ? "JOINED" : "OFF";
+
+    public Brush ServerStatusBadgeBrush => _relayRunning ? AccentBrush : _clientRunning ? AccentBrush2 : HintBrush;
+
+    public string OutputsNavBadgeText => _engine.EnabledBluetoothCount > 0
+        ? $"BT {_engine.EnabledBluetoothCount}/{FanOutEngine.MaxDirectBluetoothOutputs}"
+        : _activeOutputsText;
+
+    public string SoundNavBadgeText => _spatialEnabled
+        ? SpatialBadgeText
+        : _dspEnabled
+            ? ProfileBadgeText
+            : "OFF";
+
+    public string TopStatusText
+    {
+        get
+        {
+            if (_isRunning)
+            {
+                return _relayRunning
+                    ? $"Live · {_activeOutputsText} out · {ConnectedClients.Count} Wi-Fi"
+                    : $"Live · {_activeOutputsText} output{(_activeOutputsText == "1" ? "" : "s")}";
+            }
+
+            if (_clientRunning)
+            {
+                return "Client connected";
+            }
+
+            return _relayRunning ? $"Relay ready · {ConnectedClients.Count} Wi-Fi" : "Ready";
+        }
+    }
+
+    public Brush TopStatusBrush => _isRunning || _clientRunning
+        ? AccentBrush
+        : _relayRunning
+            ? AccentBrush2
+            : HintBrush;
+
+    public string SystemNavBadgeText => _totalUnderruns > 0
+        ? $"{_totalUnderruns}!"
+        : _isRunning
+            ? _bufferText
+            : "OK";
+
+    public Brush SystemNavBadgeBrush => _totalUnderruns > 0 ? WarnBrush : HintBrush;
+
+    public static Brush AccentBrush2 { get; } = Frozen(0x38, 0xBD, 0xF8);
+
     public RelayCommand StartStopCommand => _startStopCommand;
 
     public RelayCommand RefreshCommand => _refreshCommand;
@@ -164,6 +283,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand AutoTuneCommand => _autoTuneCommand;
 
     public RelayCommand OpenSpatialStudioCommand => _openSpatialStudioCommand;
+
+    public RelayCommand OpenRoomMapCommand => _openRoomMapCommand;
 
     public RelayCommand SelectFlatCommand => _selectFlatCommand;
 
@@ -264,6 +385,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 Raise(nameof(ClientCanEdit));
                 Raise(nameof(ClientButtonLabel));
+                Raise(nameof(ServerStatusBadgeText));
+                Raise(nameof(ServerStatusBadgeBrush));
+                Raise(nameof(TopStatusText));
+                Raise(nameof(TopStatusBrush));
             }
         }
     }
@@ -1193,6 +1318,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         window.ShowDialog();
     }
 
+    private void OpenRoomMap()
+    {
+        var window = new RoomCalibrationWindow(_engine, _settings)
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        window.Show();
+    }
+
     private void HandleVirtualAction()
     {
         var device = _primaryVirtual;
@@ -1394,7 +1528,28 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             RelayStatusText = rs.TotalDroppedPackets > 0
                 ? $"{rs.TotalPacketsSent} pkts · {rs.TotalDroppedPackets} drops"
                 : $"{rs.TotalPacketsSent} pkts relayed";
+            SyncConnectedClients(rs.Clients);
         }
+        else if (ConnectedClients.Count > 0)
+        {
+            ConnectedClients.Clear();
+            RaiseConnectedClientFlags();
+        }
+
+        if (_totalUnderruns != underruns)
+        {
+            _totalUnderruns = underruns;
+            Raise(nameof(SystemNavBadgeText));
+            Raise(nameof(SystemNavBadgeBrush));
+        }
+        else if (_isRunning)
+        {
+            Raise(nameof(SystemNavBadgeText));
+        }
+        Raise(nameof(OutputsNavBadgeText));
+        Raise(nameof(SoundNavBadgeText));
+        Raise(nameof(TopStatusText));
+        Raise(nameof(TopStatusBrush));
 
         if (_clientRunning)
         {
@@ -1670,6 +1825,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             RelayUrl = string.Empty;
             RelayClientsText = "0 clients";
             RelayStatusText = "Off — start to connect phones or client PCs";
+            ConnectedClients.Clear();
+            RaiseConnectedClientFlags();
+            Raise(nameof(ServerStatusBadgeText));
+            Raise(nameof(ServerStatusBadgeBrush));
+            Raise(nameof(TopStatusText));
+            Raise(nameof(TopStatusBrush));
             return;
         }
 
@@ -1707,6 +1868,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             RelayClientsText = "0 clients";
             RelayStatusText = "Protected — share URL & password with clients";
             ErrorText = null;
+            Raise(nameof(ServerStatusBadgeText));
+            Raise(nameof(ServerStatusBadgeBrush));
+            Raise(nameof(ConnectedClientsSubtitle));
+            Raise(nameof(TopStatusText));
+            Raise(nameof(TopStatusBrush));
             MarkDirty();
         }
         catch (Exception ex)
@@ -1796,6 +1962,96 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
         catch
         {
+        }
+    }
+
+    private void SyncConnectedClients(IReadOnlyList<RelayClientInfo> snapshot)
+    {
+        var desiredIds = new HashSet<string>(snapshot.Select(c => c.Id), StringComparer.Ordinal);
+        var changed = false;
+
+        for (var i = ConnectedClients.Count - 1; i >= 0; i--)
+        {
+            if (!desiredIds.Contains(ConnectedClients[i].Id))
+            {
+                ConnectedClients.RemoveAt(i);
+                changed = true;
+            }
+        }
+
+        var existing = ConnectedClients.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        foreach (var info in snapshot)
+        {
+            if (existing.TryGetValue(info.Id, out var vm))
+            {
+                vm.Update(info);
+            }
+            else
+            {
+                ConnectedClients.Add(new ConnectedClientViewModel(
+                    info,
+                    PingRelayClient,
+                    OpenRoomMap,
+                    KickRelayClient));
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            RaiseConnectedClientFlags();
+        }
+    }
+
+    private void RaiseConnectedClientFlags()
+    {
+        Raise(nameof(HasConnectedClients));
+        Raise(nameof(NoConnectedClients));
+        Raise(nameof(ConnectedClientsBadgeText));
+        Raise(nameof(ConnectedClientsSubtitle));
+        Raise(nameof(TopStatusText));
+    }
+
+    private void PingRelayClient(string clientId)
+    {
+        RelayStatusText = "Sending locate chirp to device…";
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var ok = await _engine.PlayChirpOnRelayClientAsync(clientId, cts.Token).ConfigureAwait(false);
+                Application.Current?.Dispatcher?.BeginInvoke(() =>
+                {
+                    RelayStatusText = ok ? "Ping chirp played on device." : "Could not ping device (disconnected?).";
+                });
+            }
+            catch (Exception ex)
+            {
+                Application.Current?.Dispatcher?.BeginInvoke(() =>
+                {
+                    RelayStatusText = "Ping failed: " + ex.Message;
+                });
+            }
+        });
+    }
+
+    private void KickRelayClient(string clientId)
+    {
+        if (_engine.DisconnectRelayClient(clientId))
+        {
+            for (var i = ConnectedClients.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(ConnectedClients[i].Id, clientId, StringComparison.Ordinal))
+                {
+                    ConnectedClients.RemoveAt(i);
+                    break;
+                }
+            }
+
+            RelayClientsText = $"{ConnectedClients.Count} client{(ConnectedClients.Count == 1 ? "" : "s")}";
+            RelayStatusText = "Device disconnected.";
+            RaiseConnectedClientFlags();
         }
     }
 }
